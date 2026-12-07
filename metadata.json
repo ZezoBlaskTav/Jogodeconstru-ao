@@ -1,0 +1,6 @@
+{
+  "name": "ArchiStruct 3D — Simulador Estrutural",
+  "description": "Simulador 3D fotorrealista de construção civil com física realista Rapier3D, materiais PBR procedurais e análise estrutural.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
