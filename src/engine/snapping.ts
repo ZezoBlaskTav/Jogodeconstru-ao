@@ -68,12 +68,205 @@ function isFoundationOrBeam(t: PieceType): boolean {
   );
 }
 
+function isHorizontalFoundation(t: PieceType): boolean {
+  return t === 'foundation_beam' || t === 'formwork_foundation';
+}
+
 function isColumnPiece(t: PieceType): boolean {
   return t === 'concrete_column' || t === 'formwork_column';
 }
 
+function isSupportPillar(t: PieceType): boolean {
+  return t === 'concrete_column' || t === 'formwork_column' || t === 'wood_post';
+}
+
 function isUpperBeamPiece(t: PieceType): boolean {
   return t === 'concrete_lintel' || t === 'formwork_beam';
+}
+
+function isBeamLikePiece(t: PieceType): boolean {
+  return isHorizontalFoundation(t) || isUpperBeamPiece(t) || t === 'wood_beam';
+}
+
+function areSamePlaneJoinable(a: PieceType, b: PieceType): boolean {
+  if (isHorizontalFoundation(a) && isHorizontalFoundation(b)) return true;
+  if (isUpperBeamPiece(a) && isUpperBeamPiece(b)) return true;
+  if (a === 'formwork_slab' && b === 'formwork_slab') return true;
+  if (a === 'wood_beam' && b === 'wood_beam') return true;
+  if (a === 'foundation_pad' && b === 'foundation_pad') return true;
+  return false;
+}
+
+function hasPlacementCollision(
+  pieceType: PieceType,
+  pos: [number, number, number],
+  rotationQuarter: 0 | 1 | 2 | 3,
+  customDimensions: [number, number, number] | undefined,
+  existingPieces: PlacedPiece[],
+): boolean {
+  const candidateAABB = getPieceAABB(pieceType, pos, rotationQuarter, customDimensions);
+  for (const other of existingPieces) {
+    if (
+      (pieceType === 'roof_tiles' &&
+        (other.type === 'wood_rafter' || other.type === 'wood_lath')) ||
+      (pieceType === 'wood_lath' && other.type === 'wood_rafter')
+    ) {
+      continue;
+    }
+    const tol = pieceType === 'floor_screed' && isFoundationOrBeam(other.type) ? 0.08 : 0.03;
+    const otherAABB = getPieceAABB(
+      other.type,
+      other.position,
+      other.rotationQuarter,
+      other.customDimensions,
+    );
+    if (aabbOverlaps(candidateAABB, otherAABB, tol)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Find exact face-to-face sequential or L/T-corner snap against compatible existing pieces
+ * (e.g. formwork_foundation, formwork_beam, concrete_lintel, formwork_slab, wood_beam).
+ */
+function findSequentialJoinSnap(
+  pieceType: PieceType,
+  rotationQuarter: 0 | 1 | 2 | 3,
+  newW: number,
+  newH: number,
+  newD: number,
+  hitPoint: THREE.Vector3,
+  existingPieces: PlacedPiece[],
+  targetY: number | null,
+  customDimensions?: [number, number, number],
+): { x: number; y: number; z: number; label: string } | null {
+  let best: { x: number; y: number; z: number; label: string; score: number } | null = null;
+  const newAlongX = newW > newD * 1.15;
+  const newAlongZ = newD > newW * 1.15;
+
+  for (const other of existingPieces) {
+    if (!areSamePlaneJoinable(pieceType, other.type)) continue;
+    if (targetY !== null) {
+      if (Math.abs(other.position[1] - targetY) > 0.22) continue;
+    } else if (other.position[1] > 0.25) {
+      continue;
+    }
+
+    const [ow, , od] = getRotatedDimensions(
+      other.type,
+      other.rotationQuarter,
+      other.customDimensions,
+    );
+    const ox = other.position[0];
+    const oy = other.position[1];
+    const oz = other.position[2];
+    const otherAlongX = ow > od * 1.15;
+    const otherAlongZ = od > ow * 1.15;
+
+    const candidates: Array<{ cx: number; cz: number; label: string }> = [];
+
+    // 1. Face-to-face along +X and -X of `other`
+    for (const dirX of [-1, 1] as const) {
+      const cx = ox + dirX * (ow / 2 + newW / 2);
+      if (newAlongZ && otherAlongX) {
+        // L-corner flush outer edges + centered T-junction
+        const dirZ = hitPoint.z >= oz ? 1 : -1;
+        candidates.push({
+          cx,
+          cz: oz + dirZ * (newD / 2 - od / 2),
+          label: 'Canto externo em L encaixado face a face (sem folga)',
+        });
+        candidates.push({
+          cx,
+          cz: oz,
+          label: 'Encontro em T encaixado face a face (sem folga)',
+        });
+      } else {
+        candidates.push({
+          cx,
+          cz: oz,
+          label: 'Caixaria/viga encaixada em sequência face a face (0 mm de folga)',
+        });
+      }
+    }
+
+    // 2. Face-to-face along +Z and -Z of `other`
+    for (const dirZ of [-1, 1] as const) {
+      const cz = oz + dirZ * (od / 2 + newD / 2);
+      if (newAlongX && otherAlongZ) {
+        const dirX = hitPoint.x >= ox ? 1 : -1;
+        candidates.push({
+          cx: ox + dirX * (newW / 2 - ow / 2),
+          cz,
+          label: 'Canto externo em L encaixado face a face (sem folga)',
+        });
+        candidates.push({
+          cx: ox,
+          cz,
+          label: 'Encontro em T encaixado face a face (sem folga)',
+        });
+      } else {
+        candidates.push({
+          cx: ox,
+          cz,
+          label: 'Caixaria/viga encaixada em sequência face a face (0 mm de folga)',
+        });
+      }
+    }
+
+    // 3. Flush outer side-face L-corner (when perpendicular beam butts cleanly against side face)
+    if (newAlongZ && otherAlongX) {
+      const dirZ = hitPoint.z >= oz ? 1 : -1;
+      const cz = oz + dirZ * (od / 2 + newD / 2);
+      for (const dirX of [-1, 1] as const) {
+        candidates.push({
+          cx: ox + dirX * (ow / 2 - newW / 2),
+          cz,
+          label: 'Canto externo em L alinhado à face da viga',
+        });
+      }
+    } else if (newAlongX && otherAlongZ) {
+      const dirX = hitPoint.x >= ox ? 1 : -1;
+      const cx = ox + dirX * (ow / 2 + newW / 2);
+      for (const dirZ of [-1, 1] as const) {
+        candidates.push({
+          cx,
+          cz: oz + dirZ * (od / 2 - newD / 2),
+          label: 'Canto externo em L alinhado à face da viga',
+        });
+      }
+    }
+
+    for (const cand of candidates) {
+      // Check pointer proximity to candidate footprint
+      const dx = Math.abs(hitPoint.x - cand.cx);
+      const dz = Math.abs(hitPoint.z - cand.cz);
+      const reachX = Math.max(0.45, newW * 0.56);
+      const reachZ = Math.max(0.45, newD * 0.56);
+      if (dx > reachX || dz > reachZ) continue;
+
+      if (
+        hasPlacementCollision(
+          pieceType,
+          [cand.cx, oy, cand.cz],
+          rotationQuarter,
+          customDimensions,
+          existingPieces,
+        )
+      ) {
+        continue;
+      }
+
+      const dist = Math.hypot(hitPoint.x - cand.cx, hitPoint.z - cand.cz);
+      if (!best || dist < best.score) {
+        best = { x: cand.cx, y: oy, z: cand.cz, label: cand.label, score: dist };
+      }
+    }
+  }
+
+  return best ? { x: best.x, y: best.y, z: best.z, label: best.label } : null;
 }
 
 /**
@@ -100,7 +293,6 @@ function findCrossingBeamAxis(
     if (otherAlongX === beamAlongX) continue;
 
     if (beamAlongX) {
-      // Other runs along Z, check if its X is near hitPoint.x and its Z span covers hz
       const dx = Math.abs(other.position[0] - hitPoint.x);
       const zSpanOk = hz >= other.position[2] - od / 2 - 0.35 && hz <= other.position[2] + od / 2 + 0.35;
       if (dx < bestDist && zSpanOk) {
@@ -117,6 +309,160 @@ function findCrossingBeamAxis(
     }
   }
   return bestCoord;
+}
+
+/**
+ * Compute clean upper beam alignment on top of a supporting column,
+ * prioritizing sequential continuity with existing beams, then spanning toward a second column,
+ * then flush outer edge alignment.
+ */
+function computeUpperBeamOnColumnTop(
+  pieceType: PieceType,
+  rotationQuarter: 0 | 1 | 2 | 3,
+  newW: number,
+  newH: number,
+  newD: number,
+  col: PlacedPiece,
+  hw: number,
+  hh: number,
+  hd: number,
+  hitPoint: THREE.Vector3,
+  existingPieces: PlacedPiece[],
+  customDimensions?: [number, number, number],
+): { x: number; y: number; z: number; label: string } {
+  const hx = col.position[0];
+  const hy = col.position[1];
+  const hz = col.position[2];
+  const topY = hy + hh;
+  const beamAlongX = newW >= newD;
+
+  // 1. Check if an upper beam already sits at topY near this column to continue sequentially!
+  const seq = findSequentialJoinSnap(
+    pieceType,
+    rotationQuarter,
+    newW,
+    newH,
+    newD,
+    hitPoint,
+    existingPieces,
+    topY,
+    customDimensions,
+  );
+  if (seq) {
+    // Only use sequential snap if it actually rests over or connects at this column region
+    const distFromCol = Math.hypot(seq.x - hx, seq.z - hz);
+    if (distFromCol <= Math.max(newW, newD) + Math.max(hw, hd)) {
+      return { x: seq.x, y: topY, z: seq.z, label: 'Viga sequencial apoiada no pilar (sem folga)' };
+    }
+  }
+
+  // 2. Look for a second support pillar along the beam axis at matching topY
+  let spanPartner: { pos: number; size: number } | null = null;
+  let bestPartnerDist = Math.max(newW, newD) + 1.9;
+  for (const other of existingPieces) {
+    if (other.id === col.id || !isSupportPillar(other.type)) continue;
+    const [ow, oh, od] = getRotatedDimensions(
+      other.type,
+      other.rotationQuarter,
+      other.customDimensions,
+    );
+    if (Math.abs(other.position[1] + oh - topY) > 0.16) continue;
+    if (beamAlongX) {
+      if (Math.abs(other.position[2] - hz) > 0.35) continue;
+      const dist = Math.abs(other.position[0] - hx);
+      if (dist > 0.35 && dist < bestPartnerDist) {
+        bestPartnerDist = dist;
+        spanPartner = { pos: other.position[0], size: ow };
+      }
+    } else {
+      if (Math.abs(other.position[0] - hx) > 0.35) continue;
+      const dist = Math.abs(other.position[2] - hz);
+      if (dist > 0.35 && dist < bestPartnerDist) {
+        bestPartnerDist = dist;
+        spanPartner = { pos: other.position[2], size: od };
+      }
+    }
+  }
+
+  if (beamAlongX) {
+    const preferredDir =
+      Math.abs(hitPoint.x - hx) > 0.04
+        ? Math.sign(hitPoint.x - hx)
+        : spanPartner
+          ? Math.sign(spanPartner.pos - hx)
+          : 1;
+
+    const candidates: Array<{ x: number; label: string }> = [];
+    if (spanPartner && Math.abs(Math.abs(spanPartner.pos - hx) - newW) < 0.22) {
+      candidates.push({
+        x: (hx + spanPartner.pos) / 2,
+        label: 'Viga superior centrada de eixo a eixo entre pilares',
+      });
+    }
+    candidates.push(
+      {
+        x: hx + preferredDir * (newW / 2 - hw / 2),
+        label: 'Viga assentada no topo do pilar (face externa alinhada)',
+      },
+      {
+        x: hx - preferredDir * (newW / 2 - hw / 2),
+        label: 'Viga assentada no topo do pilar (face externa alinhada)',
+      },
+    );
+    for (const c of candidates) {
+      if (
+        !hasPlacementCollision(
+          pieceType,
+          [c.x, topY, hz],
+          rotationQuarter,
+          customDimensions,
+          existingPieces,
+        )
+      ) {
+        return { x: c.x, y: topY, z: hz, label: c.label };
+      }
+    }
+    return { x: candidates[0].x, y: topY, z: hz, label: candidates[0].label };
+  } else {
+    const preferredDir =
+      Math.abs(hitPoint.z - hz) > 0.04
+        ? Math.sign(hitPoint.z - hz)
+        : spanPartner
+          ? Math.sign(spanPartner.pos - hz)
+          : 1;
+
+    const candidates: Array<{ z: number; label: string }> = [];
+    if (spanPartner && Math.abs(Math.abs(spanPartner.pos - hz) - newD) < 0.22) {
+      candidates.push({
+        z: (hz + spanPartner.pos) / 2,
+        label: 'Viga superior centrada de eixo a eixo entre pilares',
+      });
+    }
+    candidates.push(
+      {
+        z: hz + preferredDir * (newD / 2 - hd / 2),
+        label: 'Viga assentada no topo do pilar (face externa alinhada)',
+      },
+      {
+        z: hz - preferredDir * (newD / 2 - hd / 2),
+        label: 'Viga assentada no topo do pilar (face externa alinhada)',
+      },
+    );
+    for (const c of candidates) {
+      if (
+        !hasPlacementCollision(
+          pieceType,
+          [hx, topY, c.z],
+          rotationQuarter,
+          customDimensions,
+          existingPieces,
+        )
+      ) {
+        return { x: hx, y: topY, z: c.z, label: c.label };
+      }
+    }
+    return { x: hx, y: topY, z: candidates[0].z, label: candidates[0].label };
+  }
 }
 
 export function computeSmartSnap(
@@ -183,6 +529,92 @@ export function computeSmartSnap(
         y = hitPoint.y;
         x = snapToStep(hitPoint.x, 0.25);
         z = snapToStep(hitPoint.z, 0.05);
+      } else if (areSamePlaneJoinable(pieceType, hitPiece.type)) {
+        // Clicking the top face of a beam/formwork/slab extends sequentially on the SAME plane (0 mm gap)
+        y = hy;
+        const beamAlongX = newW > newD * 1.15;
+        const beamAlongZ = newD > newW * 1.15;
+        const hitAlongX = hw > hd * 1.15;
+        const hitAlongZ = hd > hw * 1.15;
+
+        const candidates: Array<{ cx: number; cz: number; label: string }> = [];
+        if (beamAlongX && hitAlongX) {
+          const dirX = hitPoint.x >= hx ? 1 : -1;
+          candidates.push(
+            { cx: hx + dirX * (hw / 2 + newW / 2), cz: hz, label: 'Encaixe sequencial face a face (0 mm de folga)' },
+            { cx: hx - dirX * (hw / 2 + newW / 2), cz: hz, label: 'Encaixe sequencial face a face (0 mm de folga)' },
+          );
+        } else if (beamAlongZ && hitAlongZ) {
+          const dirZ = hitPoint.z >= hz ? 1 : -1;
+          candidates.push(
+            { cx: hx, cz: hz + dirZ * (hd / 2 + newD / 2), label: 'Encaixe sequencial face a face (0 mm de folga)' },
+            { cx: hx, cz: hz - dirZ * (hd / 2 + newD / 2), label: 'Encaixe sequencial face a face (0 mm de folga)' },
+          );
+        } else if (beamAlongZ && hitAlongX) {
+          const dirX = hitPoint.x >= hx ? 1 : -1;
+          const dirZ = hitPoint.z >= hz ? 1 : -1;
+          candidates.push(
+            {
+              cx: hx + dirX * (hw / 2 + newW / 2),
+              cz: hz + dirZ * (newD / 2 - hd / 2),
+              label: 'Canto externo em L encaixado face a face (sem folga)',
+            },
+            {
+              cx: hx + dirX * (hw / 2 - newW / 2),
+              cz: hz + dirZ * (hd / 2 + newD / 2),
+              label: 'Canto externo em L encaixado face a face (sem folga)',
+            },
+            { cx: hx, cz: hz + dirZ * (hd / 2 + newD / 2), label: 'Encontro em T encaixado face a face' },
+          );
+        } else if (beamAlongX && hitAlongZ) {
+          const dirX = hitPoint.x >= hx ? 1 : -1;
+          const dirZ = hitPoint.z >= hz ? 1 : -1;
+          candidates.push(
+            {
+              cx: hx + dirX * (newW / 2 - hw / 2),
+              cz: hz + dirZ * (hd / 2 + newD / 2),
+              label: 'Canto externo em L encaixado face a face (sem folga)',
+            },
+            {
+              cx: hx + dirX * (hw / 2 + newW / 2),
+              cz: hz + dirZ * (hd / 2 - newD / 2),
+              label: 'Canto externo em L encaixado face a face (sem folga)',
+            },
+            { cx: hx + dirX * (hw / 2 + newW / 2), cz: hz, label: 'Encontro em T encaixado face a face' },
+          );
+        } else {
+          // Square (slab / footing pad)
+          const dxN = Math.abs(hitPoint.x - hx) / Math.max(0.05, hw / 2);
+          const dzN = Math.abs(hitPoint.z - hz) / Math.max(0.05, hd / 2);
+          const dirX = hitPoint.x >= hx ? 1 : -1;
+          const dirZ = hitPoint.z >= hz ? 1 : -1;
+          if (dxN >= dzN) {
+            candidates.push(
+              { cx: hx + dirX * (hw / 2 + newW / 2), cz: hz, label: 'Laje/sapata encaixada face a face (sem folga)' },
+              { cx: hx, cz: hz + dirZ * (hd / 2 + newD / 2), label: 'Laje/sapata encaixada face a face (sem folga)' },
+            );
+          } else {
+            candidates.push(
+              { cx: hx, cz: hz + dirZ * (hd / 2 + newD / 2), label: 'Laje/sapata encaixada face a face (sem folga)' },
+              { cx: hx + dirX * (hw / 2 + newW / 2), cz: hz, label: 'Laje/sapata encaixada face a face (sem folga)' },
+            );
+          }
+        }
+
+        const picked =
+          candidates.find(
+            (c) =>
+              !hasPlacementCollision(
+                pieceType,
+                [c.cx, y, c.cz],
+                rotationQuarter,
+                customDimensions,
+                existingPieces,
+              ),
+          ) ?? candidates[0];
+        x = picked.cx;
+        z = picked.cz;
+        snappedToNodeLabel = picked.label;
       } else if (
         (pieceType === 'brick_full' || pieceType === 'brick_half') &&
         (PIECE_CATALOG[hitPiece.type].isMasonry ||
@@ -200,9 +632,48 @@ export function computeSmartSnap(
           z = snapToStep(hitPoint.z - newD / 2, halfUnit) + newD / 2;
         }
       } else if (
-        (pieceType === 'brick_course' ||
-          pieceType === 'window_frame' ||
-          isUpperBeamPiece(pieceType)) &&
+        (isUpperBeamPiece(pieceType) || pieceType === 'wood_beam') &&
+        (PIECE_CATALOG[hitPiece.type].isMasonry ||
+          hitPiece.type === 'foundation_beam' ||
+          hitPiece.type === 'formwork_foundation' ||
+          hitPiece.type === 'window_frame')
+      ) {
+        // Upper beam / wood beam placed on top of masonry wall, window, or foundation beam
+        const beamAlongX = newW >= newD;
+        const seqMatch = findSequentialJoinSnap(
+          pieceType,
+          rotationQuarter,
+          newW,
+          newH,
+          newD,
+          hitPoint,
+          existingPieces,
+          y,
+          customDimensions,
+        );
+        if (seqMatch) {
+          x = seqMatch.x;
+          z = seqMatch.z;
+          snappedToNodeLabel = seqMatch.label;
+        } else if (beamAlongX) {
+          z = hz;
+          if (hw >= hd && Math.abs(hw - newW) < 0.08 && Math.abs(hitPoint.x - hx) < hw * 0.45) {
+            x = hx;
+          } else {
+            x = snapToStep(hitPoint.x - newW / 2, 0.19) + newW / 2;
+          }
+          snappedToNodeLabel = 'Viga superior alinhada ao eixo da parede';
+        } else {
+          x = hx;
+          if (hd >= hw && Math.abs(hd - newD) < 0.08 && Math.abs(hitPoint.z - hz) < hd * 0.45) {
+            z = hz;
+          } else {
+            z = snapToStep(hitPoint.z - newD / 2, 0.19) + newD / 2;
+          }
+          snappedToNodeLabel = 'Viga superior alinhada ao eixo da parede';
+        }
+      } else if (
+        (pieceType === 'brick_course' || pieceType === 'window_frame') &&
         (PIECE_CATALOG[hitPiece.type].isMasonry ||
           hitPiece.type === 'foundation_beam' ||
           hitPiece.type === 'formwork_foundation' ||
@@ -231,7 +702,6 @@ export function computeSmartSnap(
           z = hz;
           snappedToNodeLabel = `Eixo centrado sobre ${PIECE_CATALOG[hitPiece.type].shortLabel}`;
         } else {
-          // Foundation beam / formwork foundation — MUST inspect hitPiece orientation, not column's!
           const beamAlongX = hw >= hd;
           const nodeMatch = findCrossingBeamAxis(hitPiece, hitPoint, beamAlongX, existingPieces);
           if (nodeMatch) {
@@ -268,22 +738,45 @@ export function computeSmartSnap(
             }
           }
         }
-      } else if (isUpperBeamPiece(pieceType) && isColumnPiece(hitPiece.type)) {
-        // Align beam/lintel end flush on top of column outer face
-        const beamAlongX = newW >= newD;
-        if (beamAlongX) {
-          z = hz;
-          const dir = hitPoint.x >= hx ? 1 : -1;
-          x = hx + dir * (newW / 2 - hw / 2);
-        } else {
-          x = hx;
-          const dir = hitPoint.z >= hz ? 1 : -1;
-          z = hz + dir * (newD / 2 - hd / 2);
-        }
-        snappedToNodeLabel = 'Viga alinhada com face externa do pilar';
+      } else if ((isUpperBeamPiece(pieceType) || pieceType === 'wood_beam') && isSupportPillar(hitPiece.type)) {
+        const res = computeUpperBeamOnColumnTop(
+          pieceType,
+          rotationQuarter,
+          newW,
+          newH,
+          newD,
+          hitPiece,
+          hw,
+          hh,
+          hd,
+          hitPoint,
+          existingPieces,
+          customDimensions,
+        );
+        x = res.x;
+        y = res.y;
+        z = res.z;
+        snappedToNodeLabel = res.label;
       } else if (pieceType === 'formwork_slab') {
-        x = snapToStep(hitPoint.x, 0.25);
-        z = snapToStep(hitPoint.z, 0.25);
+        const seqSlab = findSequentialJoinSnap(
+          pieceType,
+          rotationQuarter,
+          newW,
+          newH,
+          newD,
+          hitPoint,
+          existingPieces,
+          y,
+          customDimensions,
+        );
+        if (seqSlab) {
+          x = seqSlab.x;
+          z = seqSlab.z;
+          snappedToNodeLabel = seqSlab.label;
+        } else {
+          x = snapToStep(hitPoint.x, 0.25);
+          z = snapToStep(hitPoint.z, 0.25);
+        }
       } else if (pieceType === 'floor_screed') {
         const stats = getFootprintTerrainStats(terrain, hitPoint.x, hitPoint.z, newW, newD);
         x = snapToStep(hitPoint.x, 0.125);
@@ -301,19 +794,82 @@ export function computeSmartSnap(
       x = snapToStep(hitPoint.x, 0.25);
       z = snapToStep(hitPoint.z, 0.25);
     } else {
-      // Side face contact
+      // Side / end face contact
       const nx = Math.round(hitNormal.x);
       const nz = Math.round(hitNormal.z);
 
-      if (
+      if (areSamePlaneJoinable(pieceType, hitPiece.type)) {
+        // Sequential beam / formwork / slab connection face-to-face at identical Y
+        y = hy;
+        const beamAlongX = newW > newD * 1.15;
+        const beamAlongZ = newD > newW * 1.15;
+        const hitAlongX = hw > hd * 1.15;
+        const hitAlongZ = hd > hw * 1.15;
+
+        if (Math.abs(nx) > 0) {
+          x = hx + nx * (hw / 2 + newW / 2);
+          if (beamAlongZ && hitAlongX && Math.abs(hitPoint.z - hz) > hd * 0.28) {
+            const dirZ = hitPoint.z >= hz ? 1 : -1;
+            z = hz + dirZ * (newD / 2 - hd / 2);
+            snappedToNodeLabel = 'Canto externo em L encaixado face a face (sem folga)';
+          } else {
+            z = hz;
+            snappedToNodeLabel = 'Caixaria/viga encaixada em sequência face a face (0 mm de folga)';
+          }
+        } else if (Math.abs(nz) > 0) {
+          z = hz + nz * (hd / 2 + newD / 2);
+          if (beamAlongX && hitAlongZ && Math.abs(hitPoint.x - hx) > hw * 0.28) {
+            const dirX = hitPoint.x >= hx ? 1 : -1;
+            x = hx + dirX * (newW / 2 - hw / 2);
+            snappedToNodeLabel = 'Canto externo em L encaixado face a face (sem folga)';
+          } else {
+            x = hx;
+            snappedToNodeLabel = 'Caixaria/viga encaixada em sequência face a face (0 mm de folga)';
+          }
+        }
+      } else if ((isUpperBeamPiece(pieceType) || pieceType === 'wood_beam') && isSupportPillar(hitPiece.type)) {
+        const beamAlongX = newW >= newD;
+        const normalAlignedToLength =
+          (beamAlongX && Math.abs(nx) > 0) || (!beamAlongX && Math.abs(nz) > 0);
+        const aimedAtMidTop = hitPoint.y >= hy + hh * 0.5 && hitPoint.y < hy + hh - 0.24;
+
+        // Only frame between-columns top-flush if clicking clearly below the top 24cm along the beam's axis
+        if (normalAlignedToLength && aimedAtMidTop) {
+          y = hy + hh - newH;
+          if (Math.abs(nx) > 0) {
+            x = hx + nx * (hw / 2 + newW / 2);
+            z = hz;
+          } else {
+            z = hz + nz * (hd / 2 + newD / 2);
+            x = hx;
+          }
+          snappedToNodeLabel = 'Viga encostada entre pilares (topo nivelado)';
+        } else {
+          // Clicking upper column face seats beam cleanly ON TOP of the column (never sideways in mid-air!)
+          const res = computeUpperBeamOnColumnTop(
+            pieceType,
+            rotationQuarter,
+            newW,
+            newH,
+            newD,
+            hitPiece,
+            hw,
+            hh,
+            hd,
+            hitPoint,
+            existingPieces,
+            customDimensions,
+          );
+          x = res.x;
+          y = res.y;
+          z = res.z;
+          snappedToNodeLabel = res.label;
+        }
+      } else if (
         (isFoundationOrBeam(pieceType) || isUpperBeamPiece(pieceType)) &&
         (isColumnPiece(hitPiece.type) || isFoundationOrBeam(hitPiece.type))
       ) {
-        // Align elevation cleanly: top-flush for upper beams, base-flush for foundation beams
-        y =
-          isUpperBeamPiece(pieceType) && isColumnPiece(hitPiece.type) && hitPoint.y > hy + hh * 0.55
-            ? hy + hh - newH
-            : hy;
+        y = hy;
         if (Math.abs(nx) > 0) {
           x = hx + nx * (hw / 2 + newW / 2);
           z = hz;
@@ -387,45 +943,68 @@ export function computeSmartSnap(
       }
     }
 
-    // Snap adjacent to ground-level foundations/columns and align height cleanly
+    // Priority magnetic snap: sequential face-to-face join (works with custom dimensions & L/T corners!)
     let matchedElevation: number | null = null;
-    for (const other of existingPieces) {
-      if (other.position[1] > 0.15) continue;
-      const [ow, oh, od] = getRotatedDimensions(
-        other.type,
-        other.rotationQuarter,
-        other.customDimensions,
+    if (isBeamLikePiece(pieceType) || pieceType === 'formwork_slab' || pieceType === 'foundation_pad') {
+      const seqGround = findSequentialJoinSnap(
+        pieceType,
+        rotationQuarter,
+        newW,
+        newH,
+        newD,
+        hitPoint,
+        existingPieces,
+        null,
+        customDimensions,
       );
-      const ox = other.position[0];
-      const oz = other.position[2];
-
-      if (isColumnPiece(pieceType) && isFoundationOrBeam(other.type)) {
-        if (Math.abs(x - ox) < ow / 2 + 0.15 && Math.abs(z - oz) < od / 2 + 0.15) {
-          matchedElevation = other.position[1] + oh;
-          if (other.type === 'foundation_pad' || other.type === 'foundation_pile') {
-            x = ox;
-            z = oz;
-          }
-          break;
-        }
+      if (seqGround) {
+        x = seqGround.x;
+        z = seqGround.z;
+        matchedElevation = seqGround.y;
+        snappedToNodeLabel = seqGround.label;
       }
+    }
 
-      if (pieceType !== 'floor_screed') {
-        if (Math.abs(z - oz) < 0.28 && Math.abs(Math.abs(x - ox) - (ow / 2 + newW / 2)) < 0.32) {
-          x = ox + Math.sign(x - ox) * (ow / 2 + newW / 2);
-          z = oz;
-          if (isFoundationOrBeam(pieceType) && isFoundationOrBeam(other.type)) {
-            matchedElevation = other.position[1];
+    if (matchedElevation === null) {
+      // Snap adjacent to ground-level foundations/columns and align height cleanly
+      for (const other of existingPieces) {
+        if (other.position[1] > 0.15) continue;
+        const [ow, oh, od] = getRotatedDimensions(
+          other.type,
+          other.rotationQuarter,
+          other.customDimensions,
+        );
+        const ox = other.position[0];
+        const oz = other.position[2];
+
+        if (isColumnPiece(pieceType) && isFoundationOrBeam(other.type)) {
+          if (Math.abs(x - ox) < ow / 2 + 0.15 && Math.abs(z - oz) < od / 2 + 0.15) {
+            matchedElevation = other.position[1] + oh;
+            if (other.type === 'foundation_pad' || other.type === 'foundation_pile') {
+              x = ox;
+              z = oz;
+            }
+            break;
           }
-          break;
         }
-        if (Math.abs(x - ox) < 0.28 && Math.abs(Math.abs(z - oz) - (od / 2 + newD / 2)) < 0.32) {
-          z = oz + Math.sign(z - oz) * (od / 2 + newD / 2);
-          x = ox;
-          if (isFoundationOrBeam(pieceType) && isFoundationOrBeam(other.type)) {
-            matchedElevation = other.position[1];
+
+        if (pieceType !== 'floor_screed') {
+          if (Math.abs(z - oz) < 0.28 && Math.abs(Math.abs(x - ox) - (ow / 2 + newW / 2)) < 0.36) {
+            x = ox + Math.sign(x - ox) * (ow / 2 + newW / 2);
+            z = oz;
+            if (isFoundationOrBeam(pieceType) && isFoundationOrBeam(other.type)) {
+              matchedElevation = other.position[1];
+            }
+            break;
           }
-          break;
+          if (Math.abs(x - ox) < 0.28 && Math.abs(Math.abs(z - oz) - (od / 2 + newD / 2)) < 0.36) {
+            z = oz + Math.sign(z - oz) * (od / 2 + newD / 2);
+            x = ox;
+            if (isFoundationOrBeam(pieceType) && isFoundationOrBeam(other.type)) {
+              matchedElevation = other.position[1];
+            }
+            break;
+          }
         }
       }
     }
@@ -519,7 +1098,9 @@ export function computeSmartSnap(
       ? `${snappedToNodeLabel} · ${reqBraces} travas · ${reqLiters} L`
       : `Fôrma ${newW.toFixed(2)}×${newH.toFixed(2)}×${newD.toFixed(2)} m · Requer ${reqBraces} travamentos e ${reqLiters} L`;
   } else if (catalogItem.isWood) {
-    advisory = 'Após posicionar, use Pregar (Martelo) para travar na estrutura';
+    advisory = snappedToNodeLabel
+      ? `${snappedToNodeLabel} · Use Pregar (Martelo) para travar`
+      : 'Após posicionar, use Pregar (Martelo) para travar na estrutura';
   }
 
   return { position: [x, y, z], isValid: true, advisory };

@@ -74,10 +74,10 @@ export const PIECE_CATALOG: Record<PieceType, PieceCatalogItem> = {
     label: 'Verga / Viga Armada',
     shortLabel: 'Verga',
     stage: 'foundation',
-    dimensions: [1.5, 0.2, 0.2],
+    dimensions: [1.52, 0.2, 0.18],
     massKg: 145,
     costBrl: 190,
-    description: 'Verga de concreto para vencer vãos de portas e janelas (1,50 m)',
+    description: 'Viga/verga de concreto armado para vencer vãos e coroar paredes (1,52 m)',
     canCoat: true,
   },
   brick_full: {

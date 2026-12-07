@@ -447,7 +447,7 @@ export class PhysicsSimController {
         if (
           !lCat.isMasonry &&
           !lCat.isFoundation &&
-          lower.type !== 'concrete_lintel' &&
+          !isStructuralConcreteElement(lower) &&
           lower.type !== 'floor_screed'
         ) {
           continue;

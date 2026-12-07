@@ -190,10 +190,30 @@ export function buildPieceGroup(
     addBox(group, W, H - 0.08, D, 0, 0, 0, mats.concrete);
     addBox(group, W + 0.02, 0.06, D + 0.02, 0, H / 2 - 0.03, 0, mats.concreteDark);
   } else if (type === 'concrete_lintel') {
-    addBox(group, W, H - 0.03, D, 0, 0.015, 0, mats.concrete);
-    addBox(group, W, 0.03, D - 0.01, 0, -H / 2 + 0.015, 0, mats.concreteDark);
-    addBox(group, 0.06, H + 0.005, D + 0.01, -W / 2 + 0.05, 0, 0, mats.steel);
-    addBox(group, 0.06, H + 0.005, D + 0.01, W / 2 - 0.05, 0, 0, mats.steel);
+    // Realistic reinforced concrete upper beam / lintel strictly within [W, H, D]
+    const soffitH = 0.022;
+    const capH = 0.016;
+    const coreH = Math.max(0.04, H - soffitH - capH);
+    addBox(group, W, soffitH, D - 0.006, 0, -H / 2 + soffitH / 2, 0, mats.concreteDark);
+    addBox(group, W, coreH, D, 0, -H / 2 + soffitH + coreH / 2, 0, mats.concrete);
+    addBox(group, W, capH, D - 0.008, 0, H / 2 - capH / 2, 0, mats.concrete);
+
+    // Recessed longitudinal formwork seam & flush end dowel tips (no external steel protrusion)
+    addBox(group, W - 0.004, 0.008, D + 0.001, 0, 0, 0, mats.concreteDark, false, true);
+    const rebarEndGeo = new THREE.CylinderGeometry(0.007, 0.007, 0.01, 8);
+    rebarEndGeo.rotateZ(Math.PI / 2);
+    for (const sx of [-W / 2 + 0.004, W / 2 - 0.004]) {
+      for (const [ry, rz] of [
+        [-H * 0.24, -D * 0.24],
+        [-H * 0.24, D * 0.24],
+        [H * 0.24, -D * 0.24],
+        [H * 0.24, D * 0.24],
+      ]) {
+        const tip = new THREE.Mesh(rebarEndGeo, mats.steel);
+        tip.position.set(sx, ry, rz);
+        group.add(tip);
+      }
+    }
   } else if (type === 'brick_full' || type === 'brick_half') {
     const mortarH = 0.022;
     const headM = 0.016;
@@ -244,20 +264,23 @@ export function buildPieceGroup(
     const bulge = cState?.leaked ? 0.04 : 0;
     const reqBraces = getRequiredBracesCount(type, [W, H, D]);
     const appliedBraces = piece.braceCount ?? (piece.braced ? reqBraces : 0);
+    const boardT = 0.026;
 
     if (!isStripped) {
-      const boardT = 0.028;
+      // Side walls run full W for seamless sequential edge-to-edge alignment
       addBox(group, W, H, boardT, 0, 0, D / 2 - boardT / 2 + bulge, mats.formworkWood);
       addBox(group, W, H, boardT, 0, 0, -D / 2 + boardT / 2 - bulge, mats.formworkWood);
-      addBox(group, boardT, H, D - boardT * 2, -W / 2 + boardT / 2 - bulge, 0, 0, mats.formworkWood);
-      addBox(group, boardT, H, D - boardT * 2, W / 2 - boardT / 2 + bulge, 0, 0, mats.formworkWood);
+      // Thin end stop-boards flush at ±W/2
+      const endT = 0.016;
+      addBox(group, endT, H, D - boardT * 2, -W / 2 + endT / 2 - bulge, 0, 0, mats.formworkWood);
+      addBox(group, endT, H, D - boardT * 2, W / 2 - endT / 2 + bulge, 0, 0, mats.formworkWood);
 
       // Bracing stakes & top cross-battens (travas) scaled by appliedBraces
       for (let i = 0; i < appliedBraces; i++) {
         const bx = appliedBraces === 1 ? 0 : -W * 0.36 + (W * 0.72 * i) / (appliedBraces - 1);
-        addBox(group, 0.055, H + 0.1, 0.055, bx, 0.02, D / 2 + 0.025, mats.woodDark);
-        addBox(group, 0.055, H + 0.1, 0.055, bx, 0.02, -D / 2 - 0.025, mats.woodDark);
-        addBox(group, 0.05, 0.045, D + 0.09, bx, H / 2 + 0.02, 0, mats.wood);
+        addBox(group, 0.05, H + 0.06, 0.045, bx, 0.03, D / 2 + 0.022, mats.woodDark);
+        addBox(group, 0.05, H + 0.06, 0.045, bx, 0.03, -D / 2 - 0.022, mats.woodDark);
+        addBox(group, 0.048, 0.038, D + 0.075, bx, H / 2 + 0.019, 0, mats.wood);
       }
     }
 
@@ -272,8 +295,14 @@ export function buildPieceGroup(
       const isCured = cState.curePercent >= 65;
       const coreMat = isCured ? mats.concrete : mats.concreteFresh;
       const ratio = Math.min(1, cState.pouredLiters / Math.max(1, cState.requiredLiters));
-      const fillH = Math.max(0.05, (cState.leaked ? H * 0.72 : H - 0.015) * ratio);
-      addBox(group, W - 0.056, fillH, D - 0.056, 0, -H / 2 + fillH / 2, 0, coreMat);
+      const maxFillH = isStripped ? H : H - 0.012;
+      const fillH = Math.max(0.05, (cState.leaked ? H * 0.72 : maxFillH) * ratio);
+      const fillW = isStripped ? W : W - 0.028;
+      const fillD = isStripped ? D : D - boardT * 2;
+      addBox(group, fillW, fillH, fillD, 0, -H / 2 + fillH / 2, 0, coreMat);
+      if (isStripped) {
+        addBox(group, fillW, 0.024, fillD, 0, -H / 2 + 0.012, 0, mats.concreteDark);
+      }
       if (cState.leaked) {
         addBox(group, W + 0.36, 0.03, D + 0.36, 0, -H / 2 + 0.015, 0, mats.concreteFresh);
       }
@@ -284,9 +313,9 @@ export function buildPieceGroup(
     const bulge = cState?.leaked ? 0.045 : 0;
     const reqBraces = getRequiredBracesCount(type, [W, H, D]);
     const appliedBraces = piece.braceCount ?? (piece.braced ? reqBraces : 0);
+    const boardT = 0.028;
 
     if (!isStripped) {
-      const boardT = 0.03;
       addBox(group, W, H, boardT, 0, 0, D / 2 - boardT / 2 + bulge, mats.formworkWood);
       addBox(group, W, H, boardT, 0, 0, -D / 2 + boardT / 2 - bulge, mats.formworkWood);
       addBox(group, boardT, H, D - boardT * 2, -W / 2 + boardT / 2 - bulge, 0, 0, mats.formworkWood);
@@ -296,10 +325,10 @@ export function buildPieceGroup(
         const rings = appliedBraces * 2;
         for (let r = 0; r < rings; r++) {
           const cy = -H * 0.4 + (H * 0.8 * r) / Math.max(1, rings - 1);
-          addBox(group, W + 0.06, 0.052, 0.042, 0, cy, D / 2 + 0.01, mats.woodDark);
-          addBox(group, W + 0.06, 0.052, 0.042, 0, cy, -D / 2 - 0.01, mats.woodDark);
-          addBox(group, 0.042, 0.052, D + 0.06, -W / 2 - 0.01, cy, 0, mats.woodDark);
-          addBox(group, 0.042, 0.052, D + 0.06, W / 2 + 0.01, cy, 0, mats.woodDark);
+          addBox(group, W + 0.056, 0.05, 0.038, 0, cy, D / 2 + 0.01, mats.woodDark);
+          addBox(group, W + 0.056, 0.05, 0.038, 0, cy, -D / 2 - 0.01, mats.woodDark);
+          addBox(group, 0.038, 0.05, D + 0.056, -W / 2 - 0.01, cy, 0, mats.woodDark);
+          addBox(group, 0.038, 0.05, D + 0.056, W / 2 + 0.01, cy, 0, mats.woodDark);
         }
         if (appliedBraces >= reqBraces) {
           const propLen = Math.max(1.1, H * 0.58);
@@ -312,10 +341,12 @@ export function buildPieceGroup(
       }
     }
 
-    // Rebar cage scaled with W/H/D
+    // Rebar cage scaled with W/H/D (stays flush inside top when cured/stripped)
     const rxOff = Math.max(0.05, W / 2 - 0.075);
     const rzOff = Math.max(0.05, D / 2 - 0.075);
-    const rebarGeo = new THREE.CylinderGeometry(0.009, 0.009, H + 0.08, 6);
+    const rebarH = isStripped ? H - 0.02 : H + 0.06;
+    const rebarY = isStripped ? 0 : 0.03;
+    const rebarGeo = new THREE.CylinderGeometry(0.009, 0.009, rebarH, 6);
     for (const [rx, rz] of [
       [-rxOff, -rzOff],
       [rxOff, -rzOff],
@@ -323,7 +354,7 @@ export function buildPieceGroup(
       [rxOff, rzOff],
     ]) {
       const r = new THREE.Mesh(rebarGeo, mats.steel);
-      r.position.set(rx, 0.04, rz);
+      r.position.set(rx, rebarY, rz);
       group.add(r);
     }
 
@@ -331,8 +362,11 @@ export function buildPieceGroup(
       const isCured = cState.curePercent >= 65;
       const coreMat = isCured ? mats.concrete : mats.concreteFresh;
       const ratio = Math.min(1, cState.pouredLiters / Math.max(1, cState.requiredLiters));
-      const fillH = Math.max(0.12, (cState.leaked ? H * 0.72 : H - 0.02) * ratio);
-      addBox(group, W - 0.06, fillH, D - 0.06, 0, -H / 2 + fillH / 2, 0, coreMat);
+      const maxFillH = isStripped ? H : H - 0.015;
+      const fillH = Math.max(0.12, (cState.leaked ? H * 0.72 : maxFillH) * ratio);
+      const fillW = isStripped ? W : W - boardT * 2;
+      const fillD = isStripped ? D : D - boardT * 2;
+      addBox(group, fillW, fillH, fillD, 0, -H / 2 + fillH / 2, 0, coreMat);
       if (cState.leaked) {
         addBox(group, W + 0.48, 0.035, D + 0.48, 0, -H / 2 + 0.017, 0, mats.concreteFresh);
       }
@@ -343,16 +377,35 @@ export function buildPieceGroup(
     const bulge = cState?.leaked ? 0.04 : 0;
     const reqBraces = getRequiredBracesCount(type, [W, H, D]);
     const appliedBraces = piece.braceCount ?? (piece.braced ? reqBraces : 0);
+    const boardT = 0.026;
 
     if (!isStripped) {
-      const boardT = 0.028;
+      // U-channel shuttering open at both ends (±W/2) so sequential beams connect seamlessly
       addBox(group, W, boardT, D, 0, -H / 2 + boardT / 2, 0, mats.formworkWood);
       addBox(group, W, H - boardT, boardT, 0, boardT / 2, D / 2 - boardT / 2 + bulge, mats.formworkWood);
       addBox(group, W, H - boardT, boardT, 0, boardT / 2, -D / 2 + boardT / 2 - bulge, mats.formworkWood);
 
+      // Exterior timber & steel U-clamps (gravatas) — strictly outside concrete core and NEVER below -H/2
       for (let i = 0; i < appliedBraces; i++) {
         const bx = appliedBraces === 1 ? 0 : -W * 0.38 + (W * 0.76 * i) / (appliedBraces - 1);
-        addBox(group, 0.055, H + 0.05, D + 0.05, bx, 0, 0, mats.steel);
+        addBox(group, 0.042, H, 0.024, bx, 0, D / 2 + 0.012 + bulge, mats.woodDark);
+        addBox(group, 0.042, H, 0.024, bx, 0, -D / 2 - 0.012 - bulge, mats.woodDark);
+        // Top steel tie-clamp holding the two side boards together
+        addBox(group, 0.024, 0.022, D + 0.048 + bulge * 2, bx, H / 2 + 0.011, 0, mats.steel);
+      }
+
+      // Internal longitudinal reinforcement bars + stirrups visible before concreting
+      const barYOff = Math.max(0.03, H / 2 - 0.048);
+      const barZOff = Math.max(0.03, D / 2 - boardT - 0.028);
+      for (const sy of [-barYOff + boardT * 0.5, barYOff]) {
+        for (const sz of [-barZOff, barZOff]) {
+          addBox(group, W - 0.01, 0.012, 0.012, 0, sy, sz, mats.steel, false, false);
+        }
+      }
+      const stirrupCount = Math.max(2, Math.round(W / 0.34));
+      for (let i = 0; i < stirrupCount; i++) {
+        const sx = -W * 0.44 + (W * 0.88 * i) / Math.max(1, stirrupCount - 1);
+        addBox(group, 0.008, H - boardT - 0.05, D - boardT * 2 - 0.045, sx, boardT * 0.4, 0, mats.steel, false, false);
       }
     }
 
@@ -360,8 +413,19 @@ export function buildPieceGroup(
       const isCured = cState.curePercent >= 65;
       const coreMat = isCured ? mats.concrete : mats.concreteFresh;
       const ratio = Math.min(1, cState.pouredLiters / Math.max(1, cState.requiredLiters));
-      const fillH = Math.max(0.05, (cState.leaked ? H * 0.68 : H - 0.03) * ratio);
-      addBox(group, W - 0.02, fillH, D - 0.06, 0, -H / 2 + 0.03 + fillH / 2, 0, coreMat);
+      if (isStripped) {
+        // Cured stripped upper beam rests flush at -H/2 (0.000m soffit gap!) and spans full W & D for clean L/T/collinear junctions
+        const fillH = Math.max(0.05, (cState.leaked ? H * 0.68 : H) * ratio);
+        const soffitH = Math.min(0.024, fillH * 0.25);
+        addBox(group, W, soffitH, D - 0.004, 0, -H / 2 + soffitH / 2, 0, mats.concreteDark);
+        if (fillH > soffitH + 0.005) {
+          addBox(group, W, fillH - soffitH, D, 0, -H / 2 + soffitH + (fillH - soffitH) / 2, 0, coreMat);
+        }
+      } else {
+        const maxInnerH = H - boardT;
+        const fillH = Math.max(0.04, (cState.leaked ? maxInnerH * 0.68 : maxInnerH) * ratio);
+        addBox(group, W, fillH, D - boardT * 2, 0, -H / 2 + boardT + fillH / 2, 0, coreMat);
+      }
       if (cState.leaked) {
         addBox(group, W * 0.8, 0.03, D + 0.34, 0, -H / 2 + 0.015, 0, mats.concreteFresh);
       }
@@ -372,10 +436,10 @@ export function buildPieceGroup(
     const bulge = cState?.leaked ? 0.035 : 0;
     const reqBraces = getRequiredBracesCount(type, [W, H, D]);
     const appliedBraces = piece.braceCount ?? (piece.braced ? reqBraces : 0);
+    const boardT = 0.024;
 
     if (!isStripped) {
-      const boardT = 0.026;
-      // Soffit deck + 4 perimeter edge shuttering boards
+      // Soffit deck + 4 perimeter edge shuttering boards flush within [W, H, D]
       addBox(group, W, boardT, D, 0, -H / 2 + boardT / 2 - bulge * 0.5, 0, mats.formworkWood);
       addBox(group, W, H, boardT, 0, 0, D / 2 - boardT / 2, mats.formworkWood);
       addBox(group, W, H, boardT, 0, 0, -D / 2 + boardT / 2, mats.formworkWood);
@@ -396,16 +460,21 @@ export function buildPieceGroup(
     for (let i = 0; i < meshLines; i++) {
       const ox = -W * 0.38 + (W * 0.76 * i) / (meshLines - 1);
       const oz = -D * 0.38 + (D * 0.76 * i) / (meshLines - 1);
-      addBox(group, 0.012, 0.012, D - 0.08, ox, -H / 2 + 0.045, 0, mats.steel);
-      addBox(group, W - 0.08, 0.012, 0.012, 0, -H / 2 + 0.045, oz, mats.steel);
+      addBox(group, 0.012, 0.012, D - 0.08, ox, -H / 2 + 0.042, 0, mats.steel);
+      addBox(group, W - 0.08, 0.012, 0.012, 0, -H / 2 + 0.042, oz, mats.steel);
     }
 
     if (cState?.filled && cState.pouredLiters > 0) {
       const isCured = cState.curePercent >= 65;
       const coreMat = isCured ? mats.concrete : mats.concreteFresh;
       const ratio = Math.min(1, cState.pouredLiters / Math.max(1, cState.requiredLiters));
-      const fillH = Math.max(0.03, (H - 0.028) * ratio);
-      addBox(group, W - 0.055, fillH, D - 0.055, 0, -H / 2 + 0.028 + fillH / 2, 0, coreMat);
+      if (isStripped) {
+        const fillH = Math.max(0.03, H * ratio);
+        addBox(group, W, fillH, D, 0, -H / 2 + fillH / 2, 0, coreMat);
+      } else {
+        const fillH = Math.max(0.03, (H - boardT) * ratio);
+        addBox(group, W - boardT * 2, fillH, D - boardT * 2, 0, -H / 2 + boardT + fillH / 2, 0, coreMat);
+      }
       if (cState.leaked) {
         addBox(group, W * 0.45, 0.04, D * 0.45, 0, -H / 2 - 0.04, 0, mats.concreteFresh);
       }
