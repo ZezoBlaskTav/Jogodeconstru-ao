@@ -15,6 +15,7 @@ import {
   Layers,
   Magnet,
   Maximize2,
+  MousePointer2,
   Package,
   Paintbrush,
   PenTool,
@@ -43,6 +44,7 @@ import {
   getFormworkCostBrl,
   getPieceBaseDimensions,
   getPieceCostBrl,
+  getPieceTotalValueBrl,
   getRequiredBracesCount,
   getScreedAreaM2,
   getScreedCostBrl,
@@ -69,6 +71,7 @@ import {
   PricingConfig,
   ProjectMetrics,
   SimTool,
+  SiteSelection,
   WindLevel,
 } from '../types/construction';
 import { DraftingBoard2D } from './DraftingBoard2D';
@@ -102,6 +105,7 @@ interface EngineeringHUDProps {
   formworkSizes: Record<FormworkPieceType, [number, number, number]>;
   screedSize: [number, number, number];
   selectedFormworkId: string | null;
+  selection: SiteSelection | null;
   measurements: MeasurementRecord[];
   onToggleMode: () => void;
   onSelectLateralTab: (tab: LateralTab) => void;
@@ -124,6 +128,11 @@ interface EngineeringHUDProps {
   onUpdateScreedSize: (axisIndex: 0 | 1 | 2, value: number) => void;
   onAutoFitScreed: () => void;
   onSelectFormwork: (id: string | null) => void;
+  onClearSelection: () => void;
+  onDeleteSelected: () => void;
+  onStripFormwork: (id: string) => void;
+  onStripCoating: (id: string) => void;
+  onResetDemolitionLoss: () => void;
   onChangeBlueprint: (next: BlueprintPlan) => void;
   onToggleGabarito: () => void;
   onSaveBlueprint: () => void;
@@ -220,6 +229,7 @@ export const EngineeringHUD: React.FC<EngineeringHUDProps> = ({
   formworkSizes,
   screedSize,
   selectedFormworkId,
+  selection,
   measurements,
   onToggleMode,
   onSelectLateralTab,
@@ -238,6 +248,11 @@ export const EngineeringHUD: React.FC<EngineeringHUDProps> = ({
   onUpdateScreedSize,
   onAutoFitScreed,
   onSelectFormwork,
+  onClearSelection,
+  onDeleteSelected,
+  onStripFormwork,
+  onStripCoating,
+  onResetDemolitionLoss,
   onChangeBlueprint,
   onToggleGabarito,
   onSaveBlueprint,
@@ -322,6 +337,184 @@ export const EngineeringHUD: React.FC<EngineeringHUDProps> = ({
     costBreakdown.budgetBrl > 0
       ? Math.min(100, Math.round((costBreakdown.totalSpentBrl / costBreakdown.budgetBrl) * 100))
       : 100;
+
+  const inspectorData = useMemo(() => {
+    if (!selection || mode !== 'build') return null;
+
+    if (selection.kind === 'measurement') {
+      const m = measurements.find((rec) => rec.id === selection.id);
+      if (!m) return null;
+      return {
+        kindLabel: 'Medição (Trena 3D)',
+        title: `Medição ${m.distanceM.toFixed(2)} m`,
+        dimensions: `Total: ${m.distanceM.toFixed(2)} m · Horiz: ${m.horizontalM.toFixed(2)} m · ΔY: ${m.deltaYM >= 0 ? '+' : ''}${m.deltaYM.toFixed(2)} m`,
+        material: 'Linha de Cota / Trena Laser 3D',
+        state: 'Registrada no canteiro',
+        stateTone: 'text-amber-300',
+        costBrl: 0,
+        lossBrl: 0,
+        refundBrl: 0,
+        deleteLabel: 'Excluir Medição (Del)',
+        canStripFormwork: false,
+        stripFormworkReady: false,
+        canStripCoating: false,
+        pieceId: null as string | null,
+      };
+    }
+
+    if (selection.kind === 'excavation') {
+      return {
+        kindLabel: 'Terreno Escavado',
+        title: 'Vala / Cava no Solo',
+        dimensions: `${selection.widthM.toFixed(2)} × ${selection.depthSpanM.toFixed(2)} m · Prof. máx -${selection.minDepthM.toFixed(2)} m`,
+        material:
+          selection.lastroCount > 0 ? 'Solo Escavado + Lastro de Brita' : 'Solo Escavado Natural',
+        state: `Vol: ${selection.volumeM3.toFixed(2)} m³ · Área: ${selection.areaM2.toFixed(2)} m² · ${
+          selection.lastroCount > 0
+            ? `Lastro em ${selection.lastroCount} pts`
+            : 'Sem lastro de brita'
+        }`,
+        stateTone: selection.lastroCount > 0 ? 'text-emerald-300' : 'text-amber-300',
+        costBrl: selection.costBrl,
+        lossBrl: 0,
+        refundBrl: selection.costBrl,
+        deleteLabel: 'Aterrar / Excluir Vala (Del)',
+        canStripFormwork: false,
+        stripFormworkReady: false,
+        canStripCoating: false,
+        pieceId: null as string | null,
+      };
+    }
+
+    const piece = pieces.find((p) => p.id === selection.id);
+    if (!piece) return null;
+    const item = PIECE_CATALOG[piece.type];
+    const [W, H, D] = getPieceBaseDimensions(piece);
+    const totalBrl = getPieceTotalValueBrl(piece, pricing);
+    const lossBrl = Math.round(totalBrl * (pricing.demolitionLossPercent / 100));
+    const refundBrl = Math.max(0, totalBrl - lossBrl);
+
+    let material = 'Concreto Armado';
+    let state = 'Assentado no canteiro';
+    let stateTone = 'text-slate-200';
+    let canStripFormwork = false;
+    let stripFormworkReady = false;
+
+    if (item.isFormwork) {
+      const reqB = getRequiredBracesCount(piece.type, piece.customDimensions);
+      const appB = piece.braceCount ?? (piece.braced ? reqB : 0);
+      const reqL = getFormworkConcreteLiters(piece.type, piece.customDimensions);
+      const pouredL = piece.concrete?.pouredLiters ?? 0;
+
+      if (piece.concrete?.stripped) {
+        material = 'Concreto Armado Curado (Desformado)';
+        state = `Concretado e curado (${Math.round(piece.concrete.curePercent)}% · ${piece.concrete.strengthMPa} MPa)`;
+        stateTone = 'text-emerald-300';
+      } else if (piece.concrete?.filled) {
+        material = 'Caixaria Compensado + Concreto';
+        canStripFormwork = true;
+        stripFormworkReady = piece.concrete.curePercent >= 65;
+        if (piece.concrete.leaked) {
+          state = `Concreto vazou/estufou (${Math.round(piece.concrete.curePercent)}% · ${piece.concrete.strengthMPa} MPa)`;
+          stateTone = 'text-rose-300';
+        } else if (piece.concrete.curePercent < 65) {
+          state = `Concreto curando (${pouredL}/${reqL} L · ${Math.round(piece.concrete.curePercent)}% · ${piece.concrete.strengthMPa} MPa)`;
+          stateTone = 'text-amber-300';
+        } else {
+          state = `Curado (${Math.round(piece.concrete.curePercent)}% · ${piece.concrete.strengthMPa} MPa) — pronto p/ desformar`;
+          stateTone = 'text-emerald-300';
+        }
+      } else {
+        material = 'Caixaria (Tábuas + Armadura CA-50)';
+        state = `Caixaria vazia · Travas ${appB}/${reqB} · Volume ${reqL} L`;
+        stateTone = appB >= reqB ? 'text-sky-300' : 'text-amber-300';
+      }
+    } else if (item.isScreed) {
+      material = 'Argamassa de Contrapiso';
+      if (!piece.concrete?.filled) {
+        state = 'Placa demarcada (vazia)';
+        stateTone = 'text-amber-300';
+      } else if (!piece.screedLeveled) {
+        state = `Preenchido (${Math.round(piece.concrete.curePercent)}%) — falta sarrafear`;
+        stateTone = 'text-amber-300';
+      } else {
+        state = `Sarrafeado e nivelado (${Math.round(piece.concrete.curePercent)}% · ${piece.concrete.strengthMPa} MPa)`;
+        stateTone = 'text-emerald-300';
+      }
+    } else if (item.isFoundation) {
+      material = 'Concreto Armado Estrutural';
+      state = `Base mínima -${(item.minDepthMeters ?? 0.25).toFixed(2)} m · Cap. ${((item.loadCapacityKg ?? 4500) / 1000).toFixed(1)} t`;
+      stateTone = 'text-emerald-300';
+    } else if (item.isMasonry) {
+      material =
+        piece.type === 'window_frame'
+          ? 'Aço Galvanizado + Vidro Temperado'
+          : 'Tijolo Cerâmico + Argamassa';
+      if (piece.coating?.hasReboco && piece.coating.rebocoDetached) {
+        state = 'Reboco aplicado SEM chapisco (desplaca na física)';
+        stateTone = 'text-rose-300';
+      } else if (piece.coating?.hasReboco) {
+        state = 'Alvenaria com Chapisco + Reboco liso';
+        stateTone = 'text-emerald-300';
+      } else if (piece.coating?.hasChapisco) {
+        state = 'Alvenaria com Chapisco (pronta p/ Reboco)';
+        stateTone = 'text-amber-300';
+      } else {
+        state = 'Alvenaria aparente (sem revestimento)';
+        stateTone = 'text-slate-200';
+      }
+    } else if (item.isWood) {
+      material = 'Madeira Maciça Estrutural';
+      const nails = piece.nailLocalPositions?.length ?? 0;
+      const supports = piece.nailedToIds?.length ?? 0;
+      state =
+        nails > 0
+          ? `Pregada (${nails} prego(s) · ${supports} apoio(s))`
+          : 'Madeira solta (use Martelo para pregar)';
+      stateTone = nails > 0 ? 'text-emerald-300' : 'text-amber-300';
+    } else if (piece.type === 'roof_tiles') {
+      material = 'Telha Cerâmica';
+      state = 'Cobertura posicionada';
+      stateTone = 'text-emerald-300';
+    }
+
+    if (item.canCoat && !item.isMasonry && (piece.coating?.hasChapisco || piece.coating?.hasReboco)) {
+      if (piece.coating.hasReboco && piece.coating.rebocoDetached) {
+        state += ' · Reboco s/ chapisco!';
+        stateTone = 'text-rose-300';
+      } else if (piece.coating.hasReboco) {
+        state += ' · Rebocado';
+      } else if (piece.coating.hasChapisco) {
+        state += ' · Chapiscado';
+      }
+    }
+
+    const hitLayerTag =
+      selection.hitCoating === 'reboco'
+        ? ' · Camada: Reboco'
+        : selection.hitCoating === 'chapisco'
+          ? ' · Camada: Chapisco'
+          : '';
+
+    return {
+      kindLabel: `${STAGE_LABELS[item.stage]?.label ?? 'Estrutura'}${hitLayerTag}`,
+      title: item.label,
+      dimensions: `${W.toFixed(2)} × ${H.toFixed(2)} × ${D.toFixed(2)} m · ${piece.rotationQuarter * 90}°`,
+      material,
+      state,
+      stateTone,
+      costBrl: totalBrl,
+      lossBrl,
+      refundBrl,
+      deleteLabel: canStripFormwork
+        ? 'Demolir / Excluir peça inteira (Del)'
+        : 'Excluir Objeto (Del)',
+      canStripFormwork,
+      stripFormworkReady,
+      canStripCoating: Boolean(piece.coating?.hasChapisco || piece.coating?.hasReboco),
+      pieceId: piece.id,
+    };
+  }, [selection, mode, measurements, pieces, pricing]);
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-3">
@@ -590,63 +783,81 @@ export const EngineeringHUD: React.FC<EngineeringHUDProps> = ({
                     />
                   ) : lateralTab === 'tools' ? (
                     <>
-                      {/* Quick Global Site Tools: Trena, Girar, Snap, Demolir */}
-                      <div className="grid grid-cols-4 gap-1">
+                      {/* Quick Global Site Tools: Selecionar/Inspecionar + Trena, Girar, Snap, Demolir */}
+                      <div className="space-y-1.5">
                         <button
                           type="button"
                           onClick={() =>
-                            onSelectTool(activeTool === 'measure' ? 'place' : 'measure')
+                            onSelectTool(activeTool === 'select' ? 'place' : 'select')
                           }
-                          title="Trena 3D para medir distâncias e cotas (Tecla M)"
-                          className={`flex flex-col items-center justify-center rounded-lg border py-1.5 text-[10px] font-semibold cursor-pointer transition-colors ${
-                            activeTool === 'measure'
-                              ? 'border-amber-400 bg-amber-500/20 text-amber-200'
-                              : 'border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800'
+                          title="Selecionar, inspecionar ficha técnica e excluir objetos no canteiro (Tecla V ou Esc)"
+                          className={`flex w-full items-center justify-center gap-2 rounded-lg border py-1.5 px-2.5 text-[11px] font-bold cursor-pointer transition-colors ${
+                            activeTool === 'select'
+                              ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                              : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-cyan-500/50'
                           }`}
                         >
-                          <Ruler className="h-3.5 w-3.5 mb-0.5 text-amber-400" />
-                          Trena (M)
+                          <MousePointer2 className="h-3.5 w-3.5 text-cyan-300" />
+                          <span>Selecionar / Inspecionar (V · Esc)</span>
                         </button>
 
-                        <button
-                          type="button"
-                          onClick={onRotate}
-                          title="Rotacionar peça 90° (Tecla R)"
-                          className="flex flex-col items-center justify-center rounded-lg border border-slate-800 bg-slate-900 py-1.5 text-[10px] font-semibold text-slate-300 hover:bg-slate-800 cursor-pointer"
-                        >
-                          <RotateCw className="h-3.5 w-3.5 mb-0.5 text-sky-400" />
-                          {rotationQuarter * 90}° (R)
-                        </button>
+                        <div className="grid grid-cols-4 gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSelectTool(activeTool === 'measure' ? 'place' : 'measure')
+                            }
+                            title="Trena 3D para medir distâncias e cotas (Tecla M)"
+                            className={`flex flex-col items-center justify-center rounded-lg border py-1.5 text-[10px] font-semibold cursor-pointer transition-colors ${
+                              activeTool === 'measure'
+                                ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                                : 'border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800'
+                            }`}
+                          >
+                            <Ruler className="h-3.5 w-3.5 mb-0.5 text-amber-400" />
+                            Trena (M)
+                          </button>
 
-                        <button
-                          type="button"
-                          onClick={onToggleSmartSnap}
-                          title="Encaixe arquitetônico inteligente"
-                          className={`flex flex-col items-center justify-center rounded-lg border py-1.5 text-[10px] font-semibold cursor-pointer transition-colors ${
-                            smartSnap
-                              ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
-                              : 'border-slate-800 bg-slate-900 text-slate-400'
-                          }`}
-                        >
-                          <Magnet className="h-3.5 w-3.5 mb-0.5" />
-                          Snap
-                        </button>
+                          <button
+                            type="button"
+                            onClick={onRotate}
+                            title="Rotacionar peça 90° (Tecla R)"
+                            className="flex flex-col items-center justify-center rounded-lg border border-slate-800 bg-slate-900 py-1.5 text-[10px] font-semibold text-slate-300 hover:bg-slate-800 cursor-pointer"
+                          >
+                            <RotateCw className="h-3.5 w-3.5 mb-0.5 text-sky-400" />
+                            {rotationQuarter * 90}° (R)
+                          </button>
 
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onSelectTool(activeTool === 'demolish' ? 'place' : 'demolish')
-                          }
-                          title="Remover peça (Tecla X)"
-                          className={`flex flex-col items-center justify-center rounded-lg border py-1.5 text-[10px] font-semibold cursor-pointer transition-colors ${
-                            activeTool === 'demolish'
-                              ? 'border-rose-500 bg-rose-500/20 text-rose-200'
-                              : 'border-slate-800 bg-slate-900 text-slate-300 hover:text-rose-300'
-                          }`}
-                        >
-                          <Trash2 className="h-3.5 w-3.5 mb-0.5" />
-                          Demolir (X)
-                        </button>
+                          <button
+                            type="button"
+                            onClick={onToggleSmartSnap}
+                            title="Encaixe arquitetônico inteligente"
+                            className={`flex flex-col items-center justify-center rounded-lg border py-1.5 text-[10px] font-semibold cursor-pointer transition-colors ${
+                              smartSnap
+                                ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
+                                : 'border-slate-800 bg-slate-900 text-slate-400'
+                            }`}
+                          >
+                            <Magnet className="h-3.5 w-3.5 mb-0.5" />
+                            Snap
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSelectTool(activeTool === 'demolish' ? 'place' : 'demolish')
+                            }
+                            title="Remover peça (Tecla X)"
+                            className={`flex flex-col items-center justify-center rounded-lg border py-1.5 text-[10px] font-semibold cursor-pointer transition-colors ${
+                              activeTool === 'demolish'
+                                ? 'border-rose-500 bg-rose-500/20 text-rose-200'
+                                : 'border-slate-800 bg-slate-900 text-slate-300 hover:text-rose-300'
+                            }`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5 mb-0.5" />
+                            Demolir (X)
+                          </button>
+                        </div>
                       </div>
 
                       {/* Tape Measure Readings Panel when active or when measurements exist */}
@@ -713,7 +924,8 @@ export const EngineeringHUD: React.FC<EngineeringHUDProps> = ({
                             const active =
                               stage === st &&
                               activeTool !== 'demolish' &&
-                              activeTool !== 'measure';
+                              activeTool !== 'measure' &&
+                              activeTool !== 'select';
                             return (
                               <button
                                 key={st}
@@ -1598,6 +1810,25 @@ export const EngineeringHUD: React.FC<EngineeringHUDProps> = ({
                             {formatCurrency(costBreakdown.laborBrl)}
                           </span>
                         </div>
+
+                        {costBreakdown.demolitionLossBrl > 0 && (
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-rose-300">Perda c/ demolições</span>
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono font-semibold text-rose-300 tabular-nums">
+                                {formatCurrency(costBreakdown.demolitionLossBrl)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={onResetDemolitionLoss}
+                                className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] font-semibold text-slate-300 hover:text-white cursor-pointer"
+                                title="Zerar perdas acumuladas de demolição"
+                              >
+                                Zerar
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       {/* Editable Unit Prices & Financial Parameters */}
@@ -1717,6 +1948,56 @@ export const EngineeringHUD: React.FC<EngineeringHUDProps> = ({
                                 onUpdatePricing((p) => ({ ...p, lastroPerCell: v }))
                               }
                             />
+
+                            <div className="rounded bg-slate-950/90 px-2 py-1.5 space-y-1">
+                              <div className="flex items-center justify-between text-[11px]">
+                                <span className="text-slate-300">Perda material na demolição</span>
+                                <div className="flex items-center gap-1">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={100}
+                                    step={5}
+                                    value={pricing.demolitionLossPercent}
+                                    onChange={(e) => {
+                                      const v = parseFloat(e.target.value);
+                                      if (!Number.isNaN(v)) {
+                                        onUpdatePricing((p) => ({
+                                          ...p,
+                                          demolitionLossPercent: Math.max(0, Math.min(100, v)),
+                                        }));
+                                      }
+                                    }}
+                                    className="w-14 rounded border border-slate-700/90 bg-slate-900 px-1.5 py-0.5 text-right font-mono text-[11px] text-white tabular-nums focus:border-emerald-400 focus:outline-none"
+                                  />
+                                  <span className="text-[10px] text-slate-500">%</span>
+                                </div>
+                              </div>
+                              <div className="flex items-center justify-between gap-1 text-[9px] text-slate-400">
+                                <span>0% = estorno integral</span>
+                                <div className="flex gap-1">
+                                  {[0, 25, 50].map((pct) => (
+                                    <button
+                                      key={pct}
+                                      type="button"
+                                      onClick={() =>
+                                        onUpdatePricing((p) => ({
+                                          ...p,
+                                          demolitionLossPercent: pct,
+                                        }))
+                                      }
+                                      className={`rounded px-1.5 py-0.5 font-mono cursor-pointer ${
+                                        pricing.demolitionLossPercent === pct
+                                          ? 'bg-emerald-500/25 text-emerald-200'
+                                          : 'bg-slate-800 text-slate-400 hover:text-white'
+                                      }`}
+                                    >
+                                      {pct}%
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            </div>
 
                             <div className="pt-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                               Caixaria &amp; Ferro / Armadura
@@ -1947,47 +2228,142 @@ export const EngineeringHUD: React.FC<EngineeringHUDProps> = ({
           </aside>
         )}
 
-        {/* Help Popover on Right */}
-        {showHelp && (
-          <div className="pointer-events-auto ml-auto w-84 rounded-xl border border-slate-700 bg-slate-950/96 p-3.5 text-xs text-slate-200 shadow-2xl">
-            <div className="mb-2 flex items-center justify-between border-b border-slate-800 pb-1.5 font-semibold text-amber-400">
-              <span>Etapas Técnicas &amp; Controles</span>
-              <button
-                type="button"
-                onClick={() => setShowHelp(false)}
-                className="text-slate-400 hover:text-white cursor-pointer"
-              >
-                Fechar
-              </button>
+        {/* Right Contextual Column: Help Popover & Selected Object Inspector */}
+        <div className="pointer-events-none ml-auto flex flex-col items-end gap-2">
+          {showHelp && (
+            <div className="pointer-events-auto w-84 rounded-xl border border-slate-700 bg-slate-950/96 p-3.5 text-xs text-slate-200 shadow-2xl">
+              <div className="mb-2 flex items-center justify-between border-b border-slate-800 pb-1.5 font-semibold text-amber-400">
+                <span>Etapas Técnicas &amp; Controles</span>
+                <button
+                  type="button"
+                  onClick={() => setShowHelp(false)}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                >
+                  Fechar
+                </button>
+              </div>
+              <ul className="space-y-1.5 text-[11px] text-slate-300">
+                <li>
+                  <strong className="text-white">Câmera:</strong> Esq. gira · Scroll aproxima · Dir. / WASD move
+                </li>
+                <li>
+                  <strong className="text-white">Selecionar (V / Esc):</strong> Inspecione qualquer peça, vala ou medição, desforme ou exclua com Del.
+                </li>
+                <li>
+                  <strong className="text-white">Trena (M):</strong> Clique em 2 pontos (solo, valas ou peças) para medir distâncias em 3D.
+                </li>
+                <li>
+                  <strong className="text-white">Cavar &amp; Lastro:</strong> Limite técnico -1,50 m. Regularize com brita antes da fundação.
+                </li>
+                <li>
+                  <strong className="text-white">Caixaria Ajustável:</strong> Altere C × A × L; o tamanho muda travamentos, litros de concreto e preço.
+                </li>
+                <li>
+                  <strong className="text-white">Valores:</strong> Orçamento, preços unitários e perdas de demolição totalmente editáveis.
+                </li>
+                <li>
+                  <strong className="text-white">Prancheta 2D:</strong> Desenhe, selecione e apague traços da planta projetada no terreno 3D.
+                </li>
+                <li>
+                  <strong className="text-white">Teclas:</strong> V / Esc (Selecionar) · Del (Excluir) · M (Trena) · R (Girar) · X (Demolir) · H (Painel)
+                </li>
+              </ul>
             </div>
-            <ul className="space-y-1.5 text-[11px] text-slate-300">
-              <li>
-                <strong className="text-white">Câmera:</strong> Esq. gira · Scroll aproxima · Dir. / WASD move
-              </li>
-              <li>
-                <strong className="text-white">Trena (M):</strong> Clique em 2 pontos (solo, valas ou peças) para medir distâncias em 3D.
-              </li>
-              <li>
-                <strong className="text-white">Cavar &amp; Lastro:</strong> Limite técnico -1,50 m. Regularize com brita antes da fundação.
-              </li>
-              <li>
-                <strong className="text-white">Caixaria Ajustável:</strong> Altere C × A × L; o tamanho muda travamentos, litros de concreto e preço.
-              </li>
-              <li>
-                <strong className="text-white">Valores:</strong> Acompanhe orçamento, saldo e custo por material na aba lateral.
-              </li>
-              <li>
-                <strong className="text-white">Prancheta 2D:</strong> Desenhe a planta baixa em metros e projete o gabarito (linhas e estacas) no solo 3D.
-              </li>
-              <li>
-                <strong className="text-white">Revestimento &amp; Contrapiso:</strong> Aplique Chapisco antes do Reboco (senão desplaca na física) e sarrafeie o Contrapiso.
-              </li>
-              <li>
-                <strong className="text-white">Teclas:</strong> M (Trena) · R (Girar) · X (Demolir) · H (Recolher painel)
-              </li>
-            </ul>
-          </div>
-        )}
+          )}
+
+          {inspectorData && (
+            <div className="pointer-events-auto w-80 max-w-[86vw] rounded-xl border border-cyan-500/60 bg-slate-950/96 p-3 text-xs text-slate-200 shadow-2xl space-y-2.5">
+              <div className="flex items-start justify-between gap-2 border-b border-slate-800 pb-2">
+                <div className="min-w-0">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-cyan-300 truncate">
+                    {inspectorData.kindLabel}
+                  </div>
+                  <div className="text-sm font-bold text-white leading-tight truncate">
+                    {inspectorData.title}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onClearSelection}
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer shrink-0"
+                  title="Fechar inspeção (Esc)"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="space-y-1.5 text-[11px]">
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-400 shrink-0">Dimensões</span>
+                  <span className="font-mono text-right text-slate-100 tabular-nums">
+                    {inspectorData.dimensions}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-400 shrink-0">Material</span>
+                  <span className="text-right text-slate-200">{inspectorData.material}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-400 shrink-0">Estado</span>
+                  <span className={`text-right font-medium ${inspectorData.stateTone}`}>
+                    {inspectorData.state}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2 pt-1 border-t border-slate-800/80">
+                  <span className="text-slate-400">Custo calculado</span>
+                  <span className="font-mono font-bold text-emerald-400 tabular-nums">
+                    {formatCurrency(inspectorData.costBrl)}
+                  </span>
+                </div>
+                {inspectorData.costBrl > 0 && inspectorData.lossBrl > 0 && (
+                  <div className="flex justify-between gap-2 text-[10px] text-slate-400">
+                    <span>Estorno ({100 - pricing.demolitionLossPercent}%)</span>
+                    <span className="font-mono text-amber-300 tabular-nums">
+                      +{formatCurrency(inspectorData.refundBrl)} (perda {formatCurrency(inspectorData.lossBrl)})
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-1.5 pt-1 border-t border-slate-800">
+                {inspectorData.canStripFormwork && inspectorData.pieceId && (
+                  <button
+                    type="button"
+                    onClick={() => onStripFormwork(inspectorData.pieceId!)}
+                    className={`flex w-full items-center justify-center gap-1.5 rounded-lg border py-1.5 px-2.5 text-[11px] font-bold cursor-pointer transition-colors ${
+                      inspectorData.stripFormworkReady
+                        ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                        : 'border-amber-500/50 bg-amber-950/40 text-amber-200 hover:bg-amber-900/40'
+                    }`}
+                  >
+                    <Unlock className="h-3.5 w-3.5 shrink-0" />
+                    <span>Desformar (manter concreto)</span>
+                  </button>
+                )}
+
+                {inspectorData.canStripCoating && inspectorData.pieceId && (
+                  <button
+                    type="button"
+                    onClick={() => onStripCoating(inspectorData.pieceId!)}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 py-1.5 px-2.5 text-[11px] font-semibold text-slate-200 hover:bg-slate-800 cursor-pointer transition-colors"
+                  >
+                    <Paintbrush className="h-3.5 w-3.5 text-amber-300 shrink-0" />
+                    <span>Remover apenas revestimento</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={onDeleteSelected}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-rose-500/75 bg-rose-500/20 py-1.5 px-2.5 text-[11px] font-bold text-rose-200 hover:bg-rose-500/35 cursor-pointer transition-colors"
+                >
+                  <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>{inspectorData.deleteLabel}</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Bottom Hint & Physics Test Bar */}

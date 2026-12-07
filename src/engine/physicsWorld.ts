@@ -785,6 +785,33 @@ export class PhysicsSimController {
     return { unstableCount, brokenGlassCount };
   }
 
+  public removePieceBody(id: string) {
+    const entry = this.entryById.get(id);
+    if (!entry) return;
+
+    const toRemove = new Set(entry.joints.map((j) => j.joint));
+    for (const joint of toRemove) {
+      try {
+        this.world.removeImpulseJoint(joint, true);
+      } catch {
+        // Joint may already be removed
+      }
+    }
+    for (const other of this.entries) {
+      if (other.piece.id === id) continue;
+      other.joints = other.joints.filter((j) => !toRemove.has(j.joint));
+    }
+
+    try {
+      this.world.removeRigidBody(entry.body);
+    } catch {
+      // Body already removed
+    }
+
+    this.entryById.delete(id);
+    this.entries = this.entries.filter((e) => e.piece.id !== id);
+  }
+
   public dispose() {
     for (const p of this.projectiles) {
       this.scene.remove(p.mesh);

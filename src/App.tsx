@@ -9,6 +9,7 @@ import {
   DEFAULT_SCREED_SIZE,
   evaluateConcreteMix,
   getFormworkConcreteLiters,
+  getPieceTotalValueBrl,
   getRequiredBracesCount,
   PIECE_CATALOG,
   SCREED_LIMITS,
@@ -16,6 +17,7 @@ import {
 } from './data/catalog';
 import { createFlatTerrain, createStarterSiteProject } from './data/sampleProject';
 import { audioSynth } from './engine/audioSynth';
+import { restoreExcavationIndices } from './engine/siteEnvironment';
 import {
   ActiveTool,
   AppMode,
@@ -32,6 +34,7 @@ import {
   ProjectFileV3,
   ProjectMetrics,
   SimTool,
+  SiteSelection,
   TerrainState,
   WindLevel,
 } from './types/construction';
@@ -114,6 +117,8 @@ export default function App() {
     ...DEFAULT_SCREED_SIZE,
   ]);
   const [selectedFormworkId, setSelectedFormworkId] = useState<string | null>(null);
+  const [selection, setSelection] = useState<SiteSelection | null>(null);
+  const [demolitionLossBrl, setDemolitionLossBrl] = useState<number>(0);
 
   const [blueprint, setBlueprint] = useState<BlueprintPlan>(() => loadSavedBlueprint());
   const [gabaritoVisible, setGabaritoVisible] = useState<boolean>(true);
@@ -133,8 +138,8 @@ export default function App() {
   });
 
   const costBreakdown = useMemo(
-    () => computeCostBreakdown(terrain, pieces, mixerUsage, pricing),
-    [terrain, pieces, mixerUsage, pricing],
+    () => computeCostBreakdown(terrain, pieces, mixerUsage, pricing, demolitionLossBrl),
+    [terrain, pieces, mixerUsage, pricing, demolitionLossBrl],
   );
 
   const showBanner = useCallback((msg: string) => {
@@ -178,7 +183,14 @@ export default function App() {
 
   const handleRemovePiece = useCallback(
     (id: string) => {
+      const target = pieces.find((p) => p.id === id);
+      if (target && pricing.demolitionLossPercent > 0) {
+        const val = getPieceTotalValueBrl(target, pricing);
+        const loss = Math.round(val * (pricing.demolitionLossPercent / 100));
+        if (loss > 0) setDemolitionLossBrl((prev) => prev + loss);
+      }
       if (selectedFormworkId === id) setSelectedFormworkId(null);
+      setSelection((prev) => (prev?.kind === 'piece' && prev.id === id ? null : prev));
       setPieces((prev) =>
         prev
           .filter((p) => p.id !== id)
@@ -189,7 +201,21 @@ export default function App() {
           ),
       );
     },
-    [selectedFormworkId],
+    [pieces, pricing, selectedFormworkId],
+  );
+
+  const handleStripCoating = useCallback(
+    (id: string) => {
+      audioSynth.playRemove();
+      setPieces((prev) =>
+        prev.map((p) => (p.id === id ? { ...p, coating: undefined } : p)),
+      );
+      setSelection((prev) =>
+        prev?.kind === 'piece' && prev.id === id ? { ...prev, hitCoating: null } : prev,
+      );
+      showBanner('Revestimento removido — superfície pronta para novo chapisco e reboco');
+    },
+    [showBanner],
   );
 
   const handleNailPiece = useCallback(
@@ -619,12 +645,41 @@ export default function App() {
 
   const handleRemoveMeasurement = useCallback((id: string) => {
     setMeasurements((prev) => prev.filter((m) => m.id !== id));
+    setSelection((prev) => (prev?.kind === 'measurement' && prev.id === id ? null : prev));
   }, []);
 
   const handleClearMeasurements = useCallback(() => {
     setMeasurements([]);
+    setSelection((prev) => (prev?.kind === 'measurement' ? null : prev));
     showBanner('Medições da trena limpas');
   }, [showBanner]);
+
+  const handleDeleteSelected = useCallback(() => {
+    if (!selection) return;
+    if (selection.kind === 'piece') {
+      const target = pieces.find((p) => p.id === selection.id);
+      audioSynth.playRemove();
+      handleRemovePiece(selection.id);
+      if (target) {
+        const label = PIECE_CATALOG[target.type].shortLabel;
+        showBanner(
+          pricing.demolitionLossPercent > 0
+            ? `${label} demolida (perda de ${pricing.demolitionLossPercent}% contabilizada no orçamento)`
+            : `${label} excluída com estorno integral no orçamento`,
+        );
+      }
+    } else if (selection.kind === 'measurement') {
+      audioSynth.playRemove();
+      handleRemoveMeasurement(selection.id);
+      showBanner('Linha de medição da trena excluída');
+    } else if (selection.kind === 'excavation') {
+      audioSynth.playDigDirt();
+      const indices = selection.vertexIndices;
+      setTerrain((prev) => restoreExcavationIndices(prev, indices));
+      setSelection(null);
+      showBanner('Vala / escavação aterrada e valor estornado no orçamento');
+    }
+  }, [selection, pieces, pricing.demolitionLossPercent, handleRemovePiece, handleRemoveMeasurement, showBanner]);
 
   const handleRotate = useCallback(() => {
     audioSynth.playRotate();
@@ -679,6 +734,8 @@ export default function App() {
     setReadyConcreteMPa(28);
     setMixerUsage({ cementBags: 1, sandParts: 2, gravelParts: 3, waterLiters: 20 });
     setSelectedFormworkId(null);
+    setSelection(null);
+    setDemolitionLossBrl(0);
     setMeasurements([]);
     showBanner('Obra modelo carregada com valas regularizadas, broca profunda e caixaria pronta');
   }, [showBanner]);
@@ -692,6 +749,8 @@ export default function App() {
     setReadyConcreteMPa(28);
     setMixerUsage({ cementBags: 0, sandParts: 0, gravelParts: 0, waterLiters: 0 });
     setSelectedFormworkId(null);
+    setSelection(null);
+    setDemolitionLossBrl(0);
     setMeasurements([]);
     setStage('dig');
     setActiveTool('dig_trench');
@@ -705,6 +764,7 @@ export default function App() {
       exportedAt: new Date().toISOString(),
       budgetBrl: pricing.budgetBrl,
       mixerSpentBrl: costBreakdown.concreteMixerBrl,
+      demolitionLossBrl,
       mixerUsage,
       pricing,
       blueprint,
@@ -800,6 +860,8 @@ export default function App() {
           setTerrain(nextTerrain);
           setPieces(validPieces);
           setSelectedFormworkId(null);
+          setSelection(null);
+          setDemolitionLossBrl(typeof parsed.demolitionLossBrl === 'number' ? parsed.demolitionLossBrl : 0);
           showBanner(`Obra importada (${validPieces.length} peças)`);
         } catch {
           showBanner('Erro ao ler arquivo JSON');
@@ -824,6 +886,24 @@ export default function App() {
       if (e.code === 'KeyR' && mode === 'build') {
         e.preventDefault();
         handleRotate();
+      } else if (e.code === 'KeyV' && mode === 'build') {
+        e.preventDefault();
+        setActiveTool((prev) => (prev === 'select' ? 'place' : 'select'));
+      } else if (e.code === 'Escape' && mode === 'build' && lateralTab !== 'drafting') {
+        e.preventDefault();
+        if (activeTool !== 'select') {
+          setActiveTool('select');
+        } else if (selection) {
+          setSelection(null);
+        }
+      } else if (
+        (e.key === 'Delete' || e.key === 'Backspace') &&
+        mode === 'build' &&
+        lateralTab !== 'drafting' &&
+        selection
+      ) {
+        e.preventDefault();
+        handleDeleteSelected();
       } else if (e.code === 'KeyX' && mode === 'build') {
         e.preventDefault();
         setActiveTool((prev) => (prev === 'demolish' ? 'place' : 'demolish'));
@@ -837,7 +917,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [mode, handleRotate]);
+  }, [mode, lateralTab, activeTool, selection, handleRotate, handleDeleteSelected]);
 
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-slate-950">
@@ -857,8 +937,13 @@ export default function App() {
         formworkSizes={formworkSizes}
         screedSize={screedSize}
         selectedFormworkId={selectedFormworkId}
+        selection={selection}
+        pricing={pricing}
         measurements={measurements}
-        onTerrainChange={setTerrain}
+        onTerrainChange={(nextT) => {
+          setTerrain(nextT);
+          setSelection((prev) => (prev?.kind === 'excavation' ? null : prev));
+        }}
         onAddPiece={handleAddPiece}
         onRemovePiece={handleRemovePiece}
         onNailPiece={handleNailPiece}
@@ -870,6 +955,7 @@ export default function App() {
         onLevelScreed={handleLevelScreed}
         onAddMeasurement={handleAddMeasurement}
         onSelectFormwork={setSelectedFormworkId}
+        onSelectSiteObject={setSelection}
         onMetricsChange={setMetrics}
         onGhostHintChange={setGhostHint}
       />
@@ -902,6 +988,7 @@ export default function App() {
         formworkSizes={formworkSizes}
         screedSize={screedSize}
         selectedFormworkId={selectedFormworkId}
+        selection={selection}
         measurements={measurements}
         onToggleMode={handleToggleMode}
         onSelectLateralTab={setLateralTab}
@@ -920,6 +1007,14 @@ export default function App() {
         onUpdateScreedSize={handleUpdateScreedSize}
         onAutoFitScreed={handleAutoFitScreed}
         onSelectFormwork={setSelectedFormworkId}
+        onClearSelection={() => setSelection(null)}
+        onDeleteSelected={handleDeleteSelected}
+        onStripFormwork={handleStripFormwork}
+        onStripCoating={handleStripCoating}
+        onResetDemolitionLoss={() => {
+          setDemolitionLossBrl(0);
+          showBanner('Perdas acumuladas de demolição zeradas');
+        }}
         onChangeBlueprint={setBlueprint}
         onToggleGabarito={handleToggleGabarito}
         onSaveBlueprint={handleSaveBlueprint}

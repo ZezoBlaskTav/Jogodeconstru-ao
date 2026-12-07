@@ -92,12 +92,16 @@ function renderWallCoating(
 
   if (coating.hasChapisco) {
     const zOff = D / 2 + chapT / 2;
-    addBox(group, W - 0.006, H - 0.006, chapT, 0, 0, zOff, mats.chapisco);
-    addBox(group, W - 0.006, H - 0.006, chapT, 0, 0, -zOff, mats.chapisco);
+    const cf = addBox(group, W - 0.006, H - 0.006, chapT, 0, 0, zOff, mats.chapisco);
+    cf.userData.isChapiscoMesh = true;
+    const cb = addBox(group, W - 0.006, H - 0.006, chapT, 0, 0, -zOff, mats.chapisco);
+    cb.userData.isChapiscoMesh = true;
     if (isColumn) {
       const xOff = W / 2 + chapT / 2;
-      addBox(group, chapT, H - 0.006, D - 0.006, xOff, 0, 0, mats.chapisco);
-      addBox(group, chapT, H - 0.006, D - 0.006, -xOff, 0, 0, mats.chapisco);
+      const cr = addBox(group, chapT, H - 0.006, D - 0.006, xOff, 0, 0, mats.chapisco);
+      cr.userData.isChapiscoMesh = true;
+      const cl = addBox(group, chapT, H - 0.006, D - 0.006, -xOff, 0, 0, mats.chapisco);
+      cl.userData.isChapiscoMesh = true;
     }
   }
 

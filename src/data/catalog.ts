@@ -436,6 +436,7 @@ export function createDefaultPricingConfig(): PricingConfig {
     budgetBrl: DEFAULT_BUDGET_BRL,
     laborHourlyRateBrl: 65,
     laborHoursOverride: null,
+    demolitionLossPercent: 0,
     excavationPerM3: EXCAVATION_COST_PER_M3,
     lastroPerCell: LASTRO_CELL_COST_BRL,
     formworkBoardPerM2: 68,
@@ -553,6 +554,18 @@ export function getPieceCostBrl(
   return pricing?.pieceUnitPrices[piece.type] ?? item.costBrl;
 }
 
+export function getPieceTotalValueBrl(
+  piece: PlacedPiece,
+  pricing: PricingConfig,
+): number {
+  const baseCost = getPieceCostBrl(piece, pricing);
+  const steelCost = Math.round(getPieceSteelKg(piece) * pricing.steelRebarPerKg);
+  const fArea = getCoatedFaceAreaM2(piece);
+  const chapiscoCost = piece.coating?.hasChapisco ? Math.round(fArea * pricing.chapiscoPerM2) : 0;
+  const rebocoCost = piece.coating?.hasReboco ? Math.round(fArea * pricing.rebocoPerM2) : 0;
+  return baseCost + steelCost + chapiscoCost + rebocoCost;
+}
+
 export function evaluateConcreteMix(
   recipe: ConcreteMixRecipe,
   pricing?: PricingConfig,
@@ -634,6 +647,7 @@ export function computeCostBreakdown(
   pieces: PlacedPiece[],
   mixerUsage: MixerUsageTotals,
   pricing: PricingConfig,
+  demolitionLossBrl = 0,
 ): CostBreakdown {
   const step = terrain.sizeMeters / (terrain.gridResolution - 1);
   const cellArea = step * step;
@@ -731,7 +745,8 @@ export function computeCostBreakdown(
     coatingBrl +
     screedBrl +
     steelBrl +
-    laborBrl;
+    laborBrl +
+    Math.max(0, Math.round(demolitionLossBrl));
   const budgetBrl = pricing.budgetBrl;
   const remainingBrl = budgetBrl - totalSpentBrl;
 
@@ -754,6 +769,7 @@ export function computeCostBreakdown(
     laborHours,
     estimatedLaborHours: roundedEstHours,
     laborBrl,
+    demolitionLossBrl: Math.max(0, Math.round(demolitionLossBrl)),
     totalSpentBrl,
     budgetBrl,
     remainingBrl,

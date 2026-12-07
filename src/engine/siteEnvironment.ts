@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { MAX_EXCAVATION_DEPTH } from '../data/catalog';
 import { TERRAIN_RES, TERRAIN_SIZE } from '../data/sampleProject';
-import { TerrainState } from '../types/construction';
+import { PricingConfig, SiteSelection, TerrainState } from '../types/construction';
 import { MaterialLibrary } from './proceduralTextures';
 
 const OUTER_PAD_HALF = TERRAIN_SIZE / 2;
@@ -175,6 +175,148 @@ export function applyPrepareBedBrush(
     }
   }
 
+  return {
+    ...terrain,
+    heights: nextHeights,
+    prepared: nextPrepared,
+  };
+}
+
+export function inspectExcavationAt(
+  terrain: TerrainState,
+  worldX: number,
+  worldZ: number,
+  pricing: PricingConfig,
+): Extract<SiteSelection, { kind: 'excavation' }> | null {
+  const res = terrain.gridResolution;
+  const half = terrain.sizeMeters / 2;
+  const step = terrain.sizeMeters / (res - 1);
+  const cellArea = step * step;
+
+  const c0 = Math.max(0, Math.min(res - 1, Math.round((worldX + half) / step)));
+  const r0 = Math.max(0, Math.min(res - 1, Math.round((worldZ + half) / step)));
+
+  const isExcavatedCell = (idx: number) => terrain.heights[idx] < -0.035 || terrain.prepared[idx];
+
+  let seedIdx = r0 * res + c0;
+  if (!isExcavatedCell(seedIdx)) {
+    // Check immediate neighbors in case pointer is right on the slope edge
+    let found = -1;
+    let bestDist = Infinity;
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        const nr = r0 + dr;
+        const nc = c0 + dc;
+        if (nr < 0 || nr >= res || nc < 0 || nc >= res) continue;
+        const nIdx = nr * res + nc;
+        if (isExcavatedCell(nIdx)) {
+          const vx = -half + nc * step;
+          const vz = -half + nr * step;
+          const d = Math.hypot(vx - worldX, vz - worldZ);
+          if (d < bestDist) {
+            bestDist = d;
+            found = nIdx;
+          }
+        }
+      }
+    }
+    if (found < 0 || bestDist > step * 1.15) return null;
+    seedIdx = found;
+  }
+
+  const visited = new Uint8Array(res * res);
+  const queue: number[] = [seedIdx];
+  visited[seedIdx] = 1;
+  const vertexIndices: number[] = [];
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  let minDepthM = 0;
+  let depthSum = 0;
+  let volumeM3 = 0;
+  let lastroCount = 0;
+
+  while (queue.length > 0) {
+    const idx = queue.pop()!;
+    vertexIndices.push(idx);
+
+    const r = Math.floor(idx / res);
+    const c = idx % res;
+    const vx = -half + c * step;
+    const vz = -half + r * step;
+    minX = Math.min(minX, vx);
+    maxX = Math.max(maxX, vx);
+    minZ = Math.min(minZ, vz);
+    maxZ = Math.max(maxZ, vz);
+
+    const h = terrain.heights[idx];
+    const depth = Math.max(0, -h);
+    minDepthM = Math.max(minDepthM, depth);
+    depthSum += depth;
+    if (h < -0.01) {
+      volumeM3 += -h * cellArea;
+    }
+    if (terrain.prepared[idx]) {
+      lastroCount++;
+    }
+
+    const neighbors = [
+      r > 0 ? idx - res : -1,
+      r < res - 1 ? idx + res : -1,
+      c > 0 ? idx - 1 : -1,
+      c < res - 1 ? idx + 1 : -1,
+    ];
+    for (const nIdx of neighbors) {
+      if (nIdx >= 0 && !visited[nIdx] && isExcavatedCell(nIdx)) {
+        visited[nIdx] = 1;
+        queue.push(nIdx);
+      }
+    }
+  }
+
+  if (vertexIndices.length === 0) return null;
+
+  const centerX = Number(((minX + maxX) / 2).toFixed(2));
+  const centerZ = Number(((minZ + maxZ) / 2).toFixed(2));
+  const widthM = Number(Math.max(step, maxX - minX + step * 0.6).toFixed(2));
+  const depthSpanM = Number(Math.max(step, maxZ - minZ + step * 0.6).toFixed(2));
+  const areaM2 = Number((vertexIndices.length * cellArea).toFixed(2));
+  const roundedVol = Number(volumeM3.toFixed(2));
+  const costBrl = Math.round(
+    roundedVol * pricing.excavationPerM3 + lastroCount * pricing.lastroPerCell,
+  );
+
+  return {
+    kind: 'excavation',
+    worldX: centerX,
+    worldZ: centerZ,
+    minDepthM: Number(minDepthM.toFixed(2)),
+    avgDepthM: Number((depthSum / vertexIndices.length).toFixed(2)),
+    widthM,
+    depthSpanM,
+    areaM2,
+    volumeM3: roundedVol,
+    lastroCount,
+    cellCount: vertexIndices.length,
+    costBrl,
+    vertexIndices,
+  };
+}
+
+export function restoreExcavationIndices(
+  terrain: TerrainState,
+  vertexIndices: number[],
+): TerrainState {
+  const nextHeights = terrain.heights.slice();
+  const nextPrepared = terrain.prepared.slice();
+  for (const idx of vertexIndices) {
+    if (idx >= 0 && idx < nextHeights.length) {
+      nextHeights[idx] = 0;
+      nextPrepared[idx] = false;
+    }
+  }
   return {
     ...terrain,
     heights: nextHeights,

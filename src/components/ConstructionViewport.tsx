@@ -26,6 +26,7 @@ import {
   applyPrepareBedBrush,
   buildSiteEnvironment,
   ExcavatableTerrainMesh,
+  inspectExcavationAt,
 } from '../engine/siteEnvironment';
 import {
   computeSmartSnap,
@@ -40,8 +41,10 @@ import {
   MeasurementRecord,
   PieceType,
   PlacedPiece,
+  PricingConfig,
   ProjectMetrics,
   SimTool,
+  SiteSelection,
   TerrainState,
   WindLevel,
 } from '../types/construction';
@@ -62,6 +65,8 @@ interface ConstructionViewportProps {
   formworkSizes: Record<FormworkPieceType, [number, number, number]>;
   screedSize: [number, number, number];
   selectedFormworkId: string | null;
+  selection: SiteSelection | null;
+  pricing: PricingConfig;
   measurements: MeasurementRecord[];
   onTerrainChange: (nextTerrain: TerrainState) => void;
   onAddPiece: (piece: PlacedPiece) => void;
@@ -79,6 +84,7 @@ interface ConstructionViewportProps {
   onLevelScreed: (id: string) => void;
   onAddMeasurement: (record: MeasurementRecord) => void;
   onSelectFormwork: (id: string | null) => void;
+  onSelectSiteObject: (sel: SiteSelection | null) => void;
   onMetricsChange: (metrics: ProjectMetrics) => void;
   onGhostHintChange: (hint: string | null) => void;
 }
@@ -190,6 +196,8 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
   formworkSizes,
   screedSize,
   selectedFormworkId,
+  selection,
+  pricing,
   measurements,
   onTerrainChange,
   onAddPiece,
@@ -202,6 +210,7 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
   onApplyReboco,
   onLevelScreed,
   onAddMeasurement,
+  onSelectSiteObject,
   onMetricsChange,
   onGhostHintChange,
 }) => {
@@ -223,6 +232,8 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
     formworkSizes,
     screedSize,
     selectedFormworkId,
+    selection,
+    pricing,
     measurements,
     onTerrainChange,
     onAddPiece,
@@ -235,6 +246,7 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
     onApplyReboco,
     onLevelScreed,
     onAddMeasurement,
+    onSelectSiteObject,
     onMetricsChange,
     onGhostHintChange,
   });
@@ -254,6 +266,8 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
     formworkSizes,
     screedSize,
     selectedFormworkId,
+    selection,
+    pricing,
     measurements,
     onTerrainChange,
     onAddPiece,
@@ -266,6 +280,7 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
     onApplyReboco,
     onLevelScreed,
     onAddMeasurement,
+    onSelectSiteObject,
     onMetricsChange,
     onGhostHintChange,
   };
@@ -285,7 +300,12 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
     digRing: THREE.Mesh;
     highlightBox: THREE.LineSegments;
     selectedFormworkBox: THREE.LineSegments;
+    selectedObjectBox: THREE.LineSegments;
+    selectedMeasureLine: THREE.Line;
+    selectedMeasurePinA: THREE.Mesh;
+    selectedMeasurePinB: THREE.Mesh;
     hoveredPieceId: string | null;
+    hoveredPick: SiteSelection | null;
     hammerGroup: THREE.Group;
     hammerAnimTimer: number;
     measureStart: THREE.Vector3 | null;
@@ -417,15 +437,34 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
     selectedFormworkBox.visible = false;
     scene.add(selectedFormworkBox);
 
+    const selObjMat = new THREE.LineBasicMaterial({
+      color: 0x22d3ee,
+      depthTest: false,
+      transparent: true,
+      opacity: 0.95,
+    });
+    const selectedObjectBox = new THREE.LineSegments(hlBoxGeo, selObjMat);
+    selectedObjectBox.visible = false;
+    selectedObjectBox.renderOrder = 7;
+    scene.add(selectedObjectBox);
+
     // 3D Tape Measure (Trena) visual primitives
     const pinGeo = new THREE.SphereGeometry(0.052, 12, 10);
+    const selPinGeo = new THREE.SphereGeometry(0.072, 12, 10);
     const cursorPinMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
     const startPinMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+    const selMeasurePinMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee, depthTest: false });
     const measureCursorPin = new THREE.Mesh(pinGeo, cursorPinMat);
     measureCursorPin.visible = false;
     const measureStartPin = new THREE.Mesh(pinGeo, startPinMat);
     measureStartPin.visible = false;
-    scene.add(measureCursorPin, measureStartPin);
+    const selectedMeasurePinA = new THREE.Mesh(selPinGeo, selMeasurePinMat);
+    selectedMeasurePinA.visible = false;
+    selectedMeasurePinA.renderOrder = 12;
+    const selectedMeasurePinB = new THREE.Mesh(selPinGeo, selMeasurePinMat);
+    selectedMeasurePinB.visible = false;
+    selectedMeasurePinB.renderOrder = 12;
+    scene.add(measureCursorPin, measureStartPin, selectedMeasurePinA, selectedMeasurePinB);
 
     const previewLineGeo = new THREE.BufferGeometry().setFromPoints([
       new THREE.Vector3(),
@@ -439,6 +478,19 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
     measurePreviewLine.visible = false;
     measurePreviewLine.renderOrder = 9;
     scene.add(measurePreviewLine);
+
+    const selMeasureLineGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(),
+      new THREE.Vector3(),
+    ]);
+    const selMeasureLineMat = new THREE.LineBasicMaterial({
+      color: 0x22d3ee,
+      depthTest: false,
+    });
+    const selectedMeasureLine = new THREE.Line(selMeasureLineGeo, selMeasureLineMat);
+    selectedMeasureLine.visible = false;
+    selectedMeasureLine.renderOrder = 11;
+    scene.add(selectedMeasureLine);
 
     const measureSavedGroup = new THREE.Group();
     scene.add(measureSavedGroup);
@@ -614,17 +666,21 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
 
       for (const m of list) {
         const mGroup = new THREE.Group();
+        mGroup.userData.measurementId = m.id;
         const pStart = new THREE.Vector3(m.start[0], m.start[1] + 0.018, m.start[2]);
         const pEnd = new THREE.Vector3(m.end[0], m.end[1] + 0.018, m.end[2]);
 
         const pinA = new THREE.Mesh(pinGeo.clone(), savedPinMat);
         pinA.position.copy(pStart);
+        pinA.userData.measurementId = m.id;
         const pinB = new THREE.Mesh(pinGeo.clone(), savedPinMat);
         pinB.position.copy(pEnd);
+        pinB.userData.measurementId = m.id;
 
         const lineGeo = new THREE.BufferGeometry().setFromPoints([pStart, pEnd]);
         const line = new THREE.Line(lineGeo, savedLineMat);
         line.renderOrder = 8;
+        line.userData.measurementId = m.id;
 
         const mid = pStart.clone().add(pEnd).multiplyScalar(0.5);
         mid.y += 0.24;
@@ -633,6 +689,7 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
           maxAnisotropy,
         );
         sprite.position.copy(mid);
+        sprite.userData.measurementId = m.id;
 
         mGroup.add(pinA, pinB, line, sprite);
         measureSavedGroup.add(mGroup);
@@ -654,7 +711,12 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
       digRing,
       highlightBox,
       selectedFormworkBox,
+      selectedObjectBox,
+      selectedMeasureLine,
+      selectedMeasurePinA,
+      selectedMeasurePinB,
       hoveredPieceId: null,
+      hoveredPick: null,
       hammerGroup,
       hammerAnimTimer: 0,
       measureStart: null,
@@ -680,6 +742,7 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
     }
 
     const raycaster = new THREE.Raycaster();
+    raycaster.params.Line.threshold = 0.16;
     const pointerNdc = new THREE.Vector2();
     let lastRaycastMs = 0;
     let lastDigStepMs = 0;
@@ -816,6 +879,105 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
 
       eng.measureCursorPin.visible = false;
       eng.measurePreviewLine.visible = false;
+
+      // Select / Inspect tool
+      if (p.activeTool === 'select') {
+        if (eng.ghostGroup) eng.ghostGroup.visible = false;
+        const hits = raycaster.intersectObjects(
+          [...measureSavedGroup.children, ...pieceGroups, eng.terrainMeshObj.mesh],
+          true,
+        );
+
+        if (hits.length > 0) {
+          const hit = hits[0];
+          const measureId = hit.object.userData.measurementId as string | undefined;
+          const pieceId = hit.object.userData.pieceId as string | undefined;
+
+          if (measureId) {
+            const rec = p.measurements.find((m) => m.id === measureId);
+            eng.hoveredPick = { kind: 'measurement', id: measureId };
+            eng.hoveredPieceId = null;
+            eng.digRing.visible = false;
+            eng.highlightBox.visible = false;
+            p.onGhostHintChange(
+              rec
+                ? `Inspecionar Trena: ${rec.distanceM.toFixed(2)} m (Horiz ${rec.horizontalM.toFixed(2)} m) — clique para selecionar`
+                : 'Inspecionar Trena — clique para selecionar',
+            );
+            return;
+          }
+
+          if (pieceId) {
+            const entry = eng.pieceMeshes.get(pieceId);
+            if (entry) {
+              const hitCoating: 'chapisco' | 'reboco' | null = hit.object.userData.isRebocoMesh
+                ? 'reboco'
+                : hit.object.userData.isChapiscoMesh
+                  ? 'chapisco'
+                  : null;
+              eng.hoveredPick = { kind: 'piece', id: pieceId, hitCoating };
+              eng.hoveredPieceId = pieceId;
+              eng.digRing.visible = false;
+
+              const [rw, rh, rd] = getRotatedDimensions(
+                entry.piece.type,
+                entry.piece.rotationQuarter,
+                entry.piece.customDimensions,
+              );
+              (eng.highlightBox.material as THREE.LineBasicMaterial).color.setHex(0x7dd3fc);
+              eng.highlightBox.scale.set(rw + 0.05, rh + 0.05, rd + 0.05);
+              eng.highlightBox.position.set(
+                entry.piece.position[0],
+                entry.piece.position[1] + rh / 2,
+                entry.piece.position[2],
+              );
+              eng.highlightBox.visible = true;
+
+              const item = PIECE_CATALOG[entry.piece.type];
+              const coatingNote =
+                hitCoating === 'reboco'
+                  ? ' (camada de Reboco)'
+                  : hitCoating === 'chapisco'
+                    ? ' (camada de Chapisco)'
+                    : '';
+              p.onGhostHintChange(
+                `Inspecionar: ${item.label}${coatingNote} — clique para ver ficha técnica ou excluir`,
+              );
+              return;
+            }
+          }
+
+          if (hit.object === eng.terrainMeshObj.mesh) {
+            const exc = inspectExcavationAt(p.terrain, hit.point.x, hit.point.z, p.pricing);
+            if (exc) {
+              eng.hoveredPick = exc;
+              eng.hoveredPieceId = null;
+              eng.digRing.visible = false;
+              (eng.highlightBox.material as THREE.LineBasicMaterial).color.setHex(0x7dd3fc);
+              eng.highlightBox.scale.set(
+                exc.widthM,
+                Math.max(0.24, exc.minDepthM + 0.08),
+                exc.depthSpanM,
+              );
+              eng.highlightBox.position.set(exc.worldX, -exc.minDepthM / 2 + 0.04, exc.worldZ);
+              eng.highlightBox.visible = true;
+              p.onGhostHintChange(
+                `Inspecionar Vala/Cava: prof. -${exc.minDepthM.toFixed(2)} m · ${exc.volumeM3.toFixed(2)} m³ — clique para selecionar`,
+              );
+              return;
+            }
+          }
+        }
+
+        eng.hoveredPick = null;
+        eng.hoveredPieceId = null;
+        eng.highlightBox.visible = false;
+        eng.digRing.visible = false;
+        p.onGhostHintChange(
+          'Selecionar / Inspecionar: clique sobre qualquer peça, vala escavada ou linha da trena',
+        );
+        return;
+      }
 
       if (isTerrainTool(p.activeTool)) {
         if (eng.ghostGroup) eng.ghostGroup.visible = false;
@@ -1252,6 +1414,16 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
 
         runBuildRaycast(e.clientX, e.clientY);
 
+        if (p.activeTool === 'select') {
+          if (eng.hoveredPick) {
+            audioSynth.playRotate();
+            p.onSelectSiteObject(eng.hoveredPick);
+          } else {
+            p.onSelectSiteObject(null);
+          }
+          return;
+        }
+
         if (p.activeTool === 'demolish') {
           if (eng.hoveredPieceId) {
             audioSynth.playRemove();
@@ -1585,15 +1757,20 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
         (b.points.material as THREE.Material).dispose();
       }
       pinGeo.dispose();
+      selPinGeo.dispose();
       cursorPinMat.dispose();
       startPinMat.dispose();
+      selMeasurePinMat.dispose();
       previewLineGeo.dispose();
       previewLineMat.dispose();
+      selMeasureLineGeo.dispose();
+      selMeasureLineMat.dispose();
       digRingGeo.dispose();
       digRingMat.dispose();
       hlBoxGeo.dispose();
       hlMat.dispose();
       selBoxMat.dispose();
+      selObjMat.dispose();
       windGeo.dispose();
       windMat.dispose();
       ghostValidMat.dispose();
@@ -1657,6 +1834,63 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
     eng.selectedFormworkBox.visible = false;
   }, [selectedFormworkId, pieces, mode]);
 
+  // Highlight selected site object (piece, excavation pit/trench, or tape measure line)
+  useEffect(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+
+    eng.selectedObjectBox.visible = false;
+    eng.selectedMeasureLine.visible = false;
+    eng.selectedMeasurePinA.visible = false;
+    eng.selectedMeasurePinB.visible = false;
+
+    if (mode !== 'build' || !selection) return;
+
+    if (selection.kind === 'piece') {
+      const target = pieces.find((pc) => pc.id === selection.id);
+      if (target) {
+        const [rw, rh, rd] = getRotatedDimensions(
+          target.type,
+          target.rotationQuarter,
+          target.customDimensions,
+        );
+        eng.selectedObjectBox.scale.set(rw + 0.08, rh + 0.08, rd + 0.08);
+        eng.selectedObjectBox.position.set(
+          target.position[0],
+          target.position[1] + rh / 2,
+          target.position[2],
+        );
+        eng.selectedObjectBox.visible = true;
+      }
+    } else if (selection.kind === 'excavation') {
+      eng.selectedObjectBox.scale.set(
+        selection.widthM,
+        Math.max(0.26, selection.minDepthM + 0.1),
+        selection.depthSpanM,
+      );
+      eng.selectedObjectBox.position.set(
+        selection.worldX,
+        -selection.minDepthM / 2 + 0.04,
+        selection.worldZ,
+      );
+      eng.selectedObjectBox.visible = true;
+    } else if (selection.kind === 'measurement') {
+      const rec = measurements.find((m) => m.id === selection.id);
+      if (rec) {
+        const posAttr = eng.selectedMeasureLine.geometry.attributes
+          .position as THREE.BufferAttribute;
+        posAttr.setXYZ(0, rec.start[0], rec.start[1] + 0.022, rec.start[2]);
+        posAttr.setXYZ(1, rec.end[0], rec.end[1] + 0.022, rec.end[2]);
+        posAttr.needsUpdate = true;
+        eng.selectedMeasureLine.visible = true;
+        eng.selectedMeasurePinA.position.set(rec.start[0], rec.start[1] + 0.022, rec.start[2]);
+        eng.selectedMeasurePinB.position.set(rec.end[0], rec.end[1] + 0.022, rec.end[2]);
+        eng.selectedMeasurePinA.visible = true;
+        eng.selectedMeasurePinB.visible = true;
+      }
+    }
+  }, [selection, pieces, measurements, mode]);
+
   useEffect(() => {
     const eng = engineRef.current;
     if (!eng) return;
@@ -1684,6 +1918,9 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
       eng.measureCursorPin.visible = false;
       eng.measurePreviewLine.visible = false;
     }
+    if (mode !== 'build' || (activeTool !== 'select' && activeTool !== 'demolish' && activeTool !== 'nail' && activeTool !== 'pour_concrete' && activeTool !== 'strip_formwork' && activeTool !== 'apply_chapisco' && activeTool !== 'apply_reboco' && activeTool !== 'level_screed')) {
+      eng.highlightBox.visible = false;
+    }
   }, [selectedType, formworkSizes, screedSize, mode, activeTool]);
 
   useEffect(() => {
@@ -1697,6 +1934,10 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
       eng.digRing.visible = false;
       eng.highlightBox.visible = false;
       eng.selectedFormworkBox.visible = false;
+      eng.selectedObjectBox.visible = false;
+      eng.selectedMeasureLine.visible = false;
+      eng.selectedMeasurePinA.visible = false;
+      eng.selectedMeasurePinB.visible = false;
       eng.measureCursorPin.visible = false;
       eng.measureStartPin.visible = false;
       eng.measurePreviewLine.visible = false;
@@ -1733,20 +1974,22 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
       ? simTool === 'orbit'
         ? 'cursor-grab active:cursor-grabbing'
         : 'cursor-crosshair'
-      : activeTool === 'demolish'
-        ? 'cursor-not-allowed'
-        : activeTool === 'nail' ||
-            activeTool === 'dig_trench' ||
-            activeTool === 'prepare_bed' ||
-            activeTool === 'backfill' ||
-            activeTool === 'pour_concrete' ||
-            activeTool === 'strip_formwork' ||
-            activeTool === 'apply_chapisco' ||
-            activeTool === 'apply_reboco' ||
-            activeTool === 'level_screed' ||
-            activeTool === 'measure'
-          ? 'cursor-crosshair'
-          : 'cursor-grab active:cursor-grabbing';
+      : activeTool === 'select'
+        ? 'cursor-pointer'
+        : activeTool === 'demolish'
+          ? 'cursor-not-allowed'
+          : activeTool === 'nail' ||
+              activeTool === 'dig_trench' ||
+              activeTool === 'prepare_bed' ||
+              activeTool === 'backfill' ||
+              activeTool === 'pour_concrete' ||
+              activeTool === 'strip_formwork' ||
+              activeTool === 'apply_chapisco' ||
+              activeTool === 'apply_reboco' ||
+              activeTool === 'level_screed' ||
+              activeTool === 'measure'
+            ? 'cursor-crosshair'
+            : 'cursor-grab active:cursor-grabbing';
 
   return <div ref={mountRef} className={`w-full h-full relative ${cursorClass}`} />;
 };

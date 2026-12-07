@@ -28,6 +28,7 @@ export type FormworkPieceType =
 export type ConstructionStage = 'dig' | 'foundation' | 'brick' | 'concrete' | 'wood' | 'finish';
 
 export type ActiveTool =
+  | 'select'
   | 'dig_trench'
   | 'prepare_bed'
   | 'backfill'
@@ -50,6 +51,7 @@ export type WindLevel = 0 | 1 | 2 | 3;
 export type LateralTab = 'tools' | 'drafting' | 'budget';
 
 export type DraftingTool =
+  | 'select'
   | 'pillar'
   | 'beam'
   | 'wall'
@@ -57,6 +59,25 @@ export type DraftingTool =
   | 'window'
   | 'screed'
   | 'erase';
+
+export type SiteSelection =
+  | { kind: 'piece'; id: string; hitCoating?: 'chapisco' | 'reboco' | null }
+  | { kind: 'measurement'; id: string }
+  | {
+      kind: 'excavation';
+      worldX: number;
+      worldZ: number;
+      minDepthM: number;
+      avgDepthM: number;
+      widthM: number;
+      depthSpanM: number;
+      areaM2: number;
+      volumeM3: number;
+      lastroCount: number;
+      cellCount: number;
+      costBrl: number;
+      vertexIndices: number[];
+    };
 
 export interface BlueprintPillar {
   id: string;
@@ -197,6 +218,7 @@ export interface PricingConfig {
   budgetBrl: number;
   laborHourlyRateBrl: number;
   laborHoursOverride: number | null;
+  demolitionLossPercent: number;
   excavationPerM3: number;
   lastroPerCell: number;
   formworkBoardPerM2: number;
@@ -231,6 +253,7 @@ export interface CostBreakdown {
   laborHours: number;
   estimatedLaborHours: number;
   laborBrl: number;
+  demolitionLossBrl: number;
   totalSpentBrl: number;
   budgetBrl: number;
   remainingBrl: number;
@@ -255,6 +278,7 @@ export interface ProjectFileV3 {
   exportedAt: string;
   budgetBrl?: number;
   mixerSpentBrl?: number;
+  demolitionLossBrl?: number;
   mixerUsage?: MixerUsageTotals;
   pricing?: PricingConfig;
   blueprint?: BlueprintPlan;

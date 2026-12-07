@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Eraser,
@@ -7,9 +7,12 @@ import {
   Grid,
   Home,
   Layers,
+  MousePointer2,
   RotateCcw,
   Save,
   Square,
+  Trash2,
+  X,
 } from 'lucide-react';
 import { createEmptyBlueprint, createStarterBlueprint } from '../data/catalog';
 import { BlueprintPlan, DraftingTool } from '../types/construction';
@@ -59,6 +62,7 @@ const TOOL_ITEMS: Array<{
   label: string;
   colorClass: string;
 }> = [
+  { id: 'select', label: 'Selecionar', colorClass: 'text-cyan-300' },
   { id: 'pillar', label: 'Pilar / Sapata', colorClass: 'text-yellow-300' },
   { id: 'beam', label: 'Viga Baldrame', colorClass: 'text-orange-400' },
   { id: 'wall', label: 'Parede', colorClass: 'text-slate-100' },
@@ -67,6 +71,11 @@ const TOOL_ITEMS: Array<{
   { id: 'screed', label: 'Contrapiso', colorClass: 'text-emerald-300' },
   { id: 'erase', label: 'Apagar', colorClass: 'text-rose-400' },
 ];
+
+type Selected2DElement = {
+  kind: 'pillar' | 'beam' | 'wall' | 'screed';
+  id: string;
+};
 
 export const DraftingBoard2D: React.FC<DraftingBoard2DProps> = ({
   blueprint,
@@ -79,7 +88,54 @@ export const DraftingBoard2D: React.FC<DraftingBoard2DProps> = ({
   const [tool, setTool] = useState<DraftingTool>('wall');
   const [dragStart, setDragStart] = useState<{ x: number; z: number } | null>(null);
   const [hoverPt, setHoverPt] = useState<{ x: number; z: number } | null>(null);
+  const [selected2D, setSelected2D] = useState<Selected2DElement | null>(null);
   const [savedFlash, setSavedFlash] = useState(false);
+
+  const deleteSelected2D = useCallback(() => {
+    if (!selected2D) return;
+    if (selected2D.kind === 'pillar') {
+      onChangeBlueprint({
+        ...blueprint,
+        pillars: blueprint.pillars.filter((p) => p.id !== selected2D.id),
+      });
+    } else if (selected2D.kind === 'beam') {
+      onChangeBlueprint({
+        ...blueprint,
+        beams: blueprint.beams.filter((b) => b.id !== selected2D.id),
+      });
+    } else if (selected2D.kind === 'wall') {
+      onChangeBlueprint({
+        ...blueprint,
+        walls: blueprint.walls.filter((w) => w.id !== selected2D.id),
+      });
+    } else if (selected2D.kind === 'screed') {
+      onChangeBlueprint({
+        ...blueprint,
+        screedZones: blueprint.screedZones.filter((s) => s.id !== selected2D.id),
+      });
+    }
+    setSelected2D(null);
+  }, [blueprint, onChangeBlueprint, selected2D]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selected2D) {
+        e.preventDefault();
+        deleteSelected2D();
+      } else if (e.key === 'Escape') {
+        if (dragStart) {
+          setDragStart(null);
+        } else if (selected2D) {
+          setSelected2D(null);
+        } else {
+          setTool('select');
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [deleteSelected2D, dragStart, selected2D]);
 
   const gridLines = useMemo(() => {
     const lines: Array<{ pos: number; major: boolean; label?: string }> = [];
@@ -103,55 +159,63 @@ export const DraftingBoard2D: React.FC<DraftingBoard2DProps> = ({
     return { x: toWorld(px), z: toWorld(py) };
   };
 
+  const findElementAt = (pt: { x: number; z: number }): Selected2DElement | null => {
+    const pillar = blueprint.pillars.find((p) => Math.hypot(p.x - pt.x, p.z - pt.z) < 0.45);
+    if (pillar) return { kind: 'pillar', id: pillar.id };
+
+    const wall = blueprint.walls.find(
+      (w) => distToSegment(pt.x, pt.z, w.x1, w.z1, w.x2, w.z2) < 0.35,
+    );
+    if (wall) return { kind: 'wall', id: wall.id };
+
+    const beam = blueprint.beams.find(
+      (b) => distToSegment(pt.x, pt.z, b.x1, b.z1, b.x2, b.z2) < 0.35,
+    );
+    if (beam) return { kind: 'beam', id: beam.id };
+
+    const screed = blueprint.screedZones.find((sz) => {
+      const minX = Math.min(sz.x1, sz.x2);
+      const maxX = Math.max(sz.x1, sz.x2);
+      const minZ = Math.min(sz.z1, sz.z2);
+      const maxZ = Math.max(sz.z1, sz.z2);
+      return pt.x >= minX - 0.1 && pt.x <= maxX + 0.1 && pt.z >= minZ - 0.1 && pt.z <= maxZ + 0.1;
+    });
+    if (screed) return { kind: 'screed', id: screed.id };
+
+    return null;
+  };
+
   const handleSvgClick = (e: React.MouseEvent<SVGSVGElement>) => {
     const pt = getCoords(e);
 
+    if (tool === 'select') {
+      setSelected2D(findElementAt(pt));
+      return;
+    }
+
     if (tool === 'erase') {
-      // Remove closest matching pillar, beam, wall, or screed zone
-      const pillarIdx = blueprint.pillars.findIndex(
-        (p) => Math.hypot(p.x - pt.x, p.z - pt.z) < 0.45,
-      );
-      if (pillarIdx >= 0) {
+      const hit = findElementAt(pt);
+      if (!hit) return;
+      if (selected2D?.id === hit.id) setSelected2D(null);
+      if (hit.kind === 'pillar') {
         onChangeBlueprint({
           ...blueprint,
-          pillars: blueprint.pillars.filter((_, i) => i !== pillarIdx),
+          pillars: blueprint.pillars.filter((p) => p.id !== hit.id),
         });
-        return;
-      }
-
-      const wallIdx = blueprint.walls.findIndex(
-        (w) => distToSegment(pt.x, pt.z, w.x1, w.z1, w.x2, w.z2) < 0.35,
-      );
-      if (wallIdx >= 0) {
+      } else if (hit.kind === 'wall') {
         onChangeBlueprint({
           ...blueprint,
-          walls: blueprint.walls.filter((_, i) => i !== wallIdx),
+          walls: blueprint.walls.filter((w) => w.id !== hit.id),
         });
-        return;
-      }
-
-      const beamIdx = blueprint.beams.findIndex(
-        (b) => distToSegment(pt.x, pt.z, b.x1, b.z1, b.x2, b.z2) < 0.35,
-      );
-      if (beamIdx >= 0) {
+      } else if (hit.kind === 'beam') {
         onChangeBlueprint({
           ...blueprint,
-          beams: blueprint.beams.filter((_, i) => i !== beamIdx),
+          beams: blueprint.beams.filter((b) => b.id !== hit.id),
         });
-        return;
-      }
-
-      const screedIdx = blueprint.screedZones.findIndex((sz) => {
-        const minX = Math.min(sz.x1, sz.x2);
-        const maxX = Math.max(sz.x1, sz.x2);
-        const minZ = Math.min(sz.z1, sz.z2);
-        const maxZ = Math.max(sz.z1, sz.z2);
-        return pt.x >= minX - 0.1 && pt.x <= maxX + 0.1 && pt.z >= minZ - 0.1 && pt.z <= maxZ + 0.1;
-      });
-      if (screedIdx >= 0) {
+      } else if (hit.kind === 'screed') {
         onChangeBlueprint({
           ...blueprint,
-          screedZones: blueprint.screedZones.filter((_, i) => i !== screedIdx),
+          screedZones: blueprint.screedZones.filter((s) => s.id !== hit.id),
         });
       }
       return;
@@ -268,6 +332,45 @@ export const DraftingBoard2D: React.FC<DraftingBoard2DProps> = ({
     };
   }, [dragStart, hoverPt, tool]);
 
+  const selectedInfo = useMemo(() => {
+    if (!selected2D) return null;
+    if (selected2D.kind === 'pillar') {
+      const p = blueprint.pillars.find((x) => x.id === selected2D.id);
+      if (!p) return null;
+      return {
+        title: 'Pilar / Sapata (Gabarito)',
+        detail: `Eixo (${p.x.toFixed(2)}m, ${p.z.toFixed(2)}m) · Seção ${p.size.toFixed(2)}×${p.size.toFixed(2)} m`,
+      };
+    }
+    if (selected2D.kind === 'beam') {
+      const b = blueprint.beams.find((x) => x.id === selected2D.id);
+      if (!b) return null;
+      const len = Math.hypot(b.x2 - b.x1, b.z2 - b.z1);
+      return {
+        title: 'Viga Baldrame (Gabarito)',
+        detail: `Comprimento ${len.toFixed(2)} m · (${b.x1.toFixed(2)}, ${b.z1.toFixed(2)}) → (${b.x2.toFixed(2)}, ${b.z2.toFixed(2)})`,
+      };
+    }
+    if (selected2D.kind === 'wall') {
+      const w = blueprint.walls.find((x) => x.id === selected2D.id);
+      if (!w) return null;
+      const len = Math.hypot(w.x2 - w.x1, w.z2 - w.z1);
+      const kindLabel = w.kind === 'door' ? 'Vão de Porta' : w.kind === 'window' ? 'Vão de Janela' : 'Parede de Alvenaria';
+      return {
+        title: `${kindLabel} (Gabarito)`,
+        detail: `Extensão ${len.toFixed(2)} m · (${w.x1.toFixed(2)}, ${w.z1.toFixed(2)}) → (${w.x2.toFixed(2)}, ${w.z2.toFixed(2)})`,
+      };
+    }
+    const s = blueprint.screedZones.find((x) => x.id === selected2D.id);
+    if (!s) return null;
+    const wm = Math.abs(s.x2 - s.x1);
+    const dm = Math.abs(s.z2 - s.z1);
+    return {
+      title: 'Área de Contrapiso (Gabarito)',
+      detail: `${wm.toFixed(2)} × ${dm.toFixed(2)} m · Área ${(wm * dm).toFixed(2)} m²`,
+    };
+  }, [blueprint, selected2D]);
+
   return (
     <div className="space-y-2.5 text-xs">
       {/* Header & Blueprint Title */}
@@ -312,7 +415,9 @@ export const DraftingBoard2D: React.FC<DraftingBoard2DProps> = ({
                   : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-600'
               }`}
             >
-              {t.id === 'erase' ? (
+              {t.id === 'select' ? (
+                <MousePointer2 className="h-3 w-3 text-cyan-300 shrink-0" />
+              ) : t.id === 'erase' ? (
                 <Eraser className="h-3 w-3 text-rose-400 shrink-0" />
               ) : t.id === 'screed' ? (
                 <Square className="h-3 w-3 text-emerald-400 shrink-0" />
@@ -346,7 +451,9 @@ export const DraftingBoard2D: React.FC<DraftingBoard2DProps> = ({
             e.preventDefault();
             setDragStart(null);
           }}
-          className="w-full aspect-square rounded border border-sky-900/70 bg-[#071323] cursor-crosshair select-none"
+          className={`w-full aspect-square rounded border border-sky-900/70 bg-[#071323] select-none ${
+            tool === 'select' ? 'cursor-pointer' : 'cursor-crosshair'
+          }`}
         >
           {/* Precision Grid */}
           {gridLines.map((gl, idx) => (
@@ -407,6 +514,7 @@ export const DraftingBoard2D: React.FC<DraftingBoard2DProps> = ({
             const h = Math.abs(toSvg(sz.z2) - toSvg(sz.z1));
             const wm = Math.abs(sz.x2 - sz.x1);
             const dm = Math.abs(sz.z2 - sz.z1);
+            const isSel = selected2D?.kind === 'screed' && selected2D.id === sz.id;
             return (
               <g key={sz.id}>
                 <rect
@@ -414,17 +522,17 @@ export const DraftingBoard2D: React.FC<DraftingBoard2DProps> = ({
                   y={y}
                   width={w}
                   height={h}
-                  fill="rgba(16, 185, 129, 0.18)"
-                  stroke="#34d399"
-                  strokeWidth={1.2}
-                  strokeDasharray="4 2"
+                  fill={isSel ? 'rgba(34, 211, 238, 0.24)' : 'rgba(16, 185, 129, 0.18)'}
+                  stroke={isSel ? '#22d3ee' : '#34d399'}
+                  strokeWidth={isSel ? 2.4 : 1.2}
+                  strokeDasharray={isSel ? undefined : '4 2'}
                 />
                 <text
                   x={x + w / 2}
                   y={y + h / 2}
                   textAnchor="middle"
                   dominantBaseline="middle"
-                  fill="#6ee7b7"
+                  fill={isSel ? '#a5f3fc' : '#6ee7b7'}
                   fontSize="9"
                   fontFamily="monospace"
                 >
@@ -441,22 +549,35 @@ export const DraftingBoard2D: React.FC<DraftingBoard2DProps> = ({
             const x2 = toSvg(b.x2);
             const y2 = toSvg(b.z2);
             const len = Math.hypot(b.x2 - b.x1, b.z2 - b.z1);
+            const isSel = selected2D?.kind === 'beam' && selected2D.id === b.id;
             return (
               <g key={b.id}>
+                {isSel && (
+                  <line
+                    x1={x1}
+                    y1={y1}
+                    x2={x2}
+                    y2={y2}
+                    stroke="#22d3ee"
+                    strokeWidth={8.5}
+                    strokeOpacity={0.55}
+                    strokeLinecap="round"
+                  />
+                )}
                 <line
                   x1={x1}
                   y1={y1}
                   x2={x2}
                   y2={y2}
-                  stroke="#fb923c"
+                  stroke={isSel ? '#22d3ee' : '#fb923c'}
                   strokeWidth={4.5}
-                  strokeOpacity={0.6}
+                  strokeOpacity={isSel ? 0.95 : 0.6}
                 />
                 <text
                   x={(x1 + x2) / 2}
                   y={(y1 + y2) / 2 - 5}
                   textAnchor="middle"
-                  fill="#fdba74"
+                  fill={isSel ? '#a5f3fc' : '#fdba74'}
                   fontSize="8.5"
                   fontFamily="monospace"
                 >
@@ -473,17 +594,35 @@ export const DraftingBoard2D: React.FC<DraftingBoard2DProps> = ({
             const x2 = toSvg(w.x2);
             const y2 = toSvg(w.z2);
             const len = Math.hypot(w.x2 - w.x1, w.z2 - w.z1);
-            const stroke =
-              w.kind === 'door' ? '#fbbf24' : w.kind === 'window' ? '#38bdf8' : '#f8fafc';
+            const isSel = selected2D?.kind === 'wall' && selected2D.id === w.id;
+            const stroke = isSel
+              ? '#22d3ee'
+              : w.kind === 'door'
+                ? '#fbbf24'
+                : w.kind === 'window'
+                  ? '#38bdf8'
+                  : '#f8fafc';
             return (
               <g key={w.id}>
+                {isSel && (
+                  <line
+                    x1={x1}
+                    y1={y1}
+                    x2={x2}
+                    y2={y2}
+                    stroke="#22d3ee"
+                    strokeWidth={7.5}
+                    strokeOpacity={0.35}
+                    strokeLinecap="round"
+                  />
+                )}
                 <line
                   x1={x1}
                   y1={y1}
                   x2={x2}
                   y2={y2}
                   stroke={stroke}
-                  strokeWidth={w.kind === 'wall' ? 2.6 : 3.2}
+                  strokeWidth={isSel ? 3.6 : w.kind === 'wall' ? 2.6 : 3.2}
                   strokeDasharray={w.kind === 'door' ? '5 3' : undefined}
                 />
                 <text
@@ -506,19 +645,31 @@ export const DraftingBoard2D: React.FC<DraftingBoard2DProps> = ({
             const cx = toSvg(p.x);
             const cy = toSvg(p.z);
             const sz = Math.max(7, (p.size / WORLD_SPAN) * SVG_SIZE);
+            const isSel = selected2D?.kind === 'pillar' && selected2D.id === p.id;
             return (
               <g key={p.id}>
+                {isSel && (
+                  <rect
+                    x={cx - sz / 2 - 3}
+                    y={cy - sz / 2 - 3}
+                    width={sz + 6}
+                    height={sz + 6}
+                    fill="none"
+                    stroke="#22d3ee"
+                    strokeWidth={1.6}
+                  />
+                )}
                 <rect
                   x={cx - sz / 2}
                   y={cy - sz / 2}
                   width={sz}
                   height={sz}
-                  fill="#facc15"
-                  fillOpacity={0.45}
-                  stroke="#fef08a"
+                  fill={isSel ? '#22d3ee' : '#facc15'}
+                  fillOpacity={isSel ? 0.65 : 0.45}
+                  stroke={isSel ? '#ecfeff' : '#fef08a'}
                   strokeWidth={1.3}
                 />
-                <circle cx={cx} cy={cy} r={1.8} fill="#fef08a" />
+                <circle cx={cx} cy={cy} r={1.8} fill={isSel ? '#ecfeff' : '#fef08a'} />
               </g>
             );
           })}
@@ -577,7 +728,7 @@ export const DraftingBoard2D: React.FC<DraftingBoard2DProps> = ({
               cx={toSvg(hoverPt.x)}
               cy={toSvg(hoverPt.z)}
               r={3.2}
-              fill={tool === 'erase' ? '#f43f5e' : '#38bdf8'}
+              fill={tool === 'erase' ? '#f43f5e' : tool === 'select' ? '#22d3ee' : '#38bdf8'}
               fillOpacity={0.85}
             />
           )}
@@ -587,14 +738,47 @@ export const DraftingBoard2D: React.FC<DraftingBoard2DProps> = ({
           <span>
             {dragStart
               ? 'Clique no 2º ponto para fechar cota (Botão dir. cancela)'
-              : tool === 'pillar'
-                ? 'Clique na grade para posicionar pilares/sapatas'
-                : tool === 'erase'
-                  ? 'Clique sobre qualquer elemento da planta para apagar'
-                  : 'Clique no ponto inicial e depois no final (cotas automáticas)'}
+              : tool === 'select'
+                ? 'Clique em qualquer traço da planta para inspecionar ou excluir (Del)'
+                : tool === 'pillar'
+                  ? 'Clique na grade para posicionar pilares/sapatas'
+                  : tool === 'erase'
+                    ? 'Clique sobre qualquer elemento da planta para apagar'
+                    : 'Clique no ponto inicial e depois no final (cotas automáticas)'}
           </span>
         </div>
       </div>
+
+      {/* Selected 2D Element Bar */}
+      {selectedInfo && (
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-cyan-400/60 bg-slate-900/95 px-2.5 py-2">
+          <div className="min-w-0">
+            <div className="text-[11px] font-bold text-cyan-300 truncate">{selectedInfo.title}</div>
+            <div className="text-[10px] font-mono text-slate-300 tabular-nums truncate">
+              {selectedInfo.detail}
+            </div>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={deleteSelected2D}
+              className="flex items-center gap-1 rounded border border-rose-500/70 bg-rose-500/20 px-2 py-1 text-[10px] font-bold text-rose-200 hover:bg-rose-500/35 cursor-pointer"
+              title="Excluir elemento selecionado (Delete / Backspace)"
+            >
+              <Trash2 className="h-3 w-3" />
+              Excluir
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelected2D(null)}
+              className="rounded p-1 text-slate-400 hover:text-white cursor-pointer"
+              title="Limpar seleção (Esc)"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Footer Actions */}
       <div className="grid grid-cols-3 gap-1.5">
@@ -602,6 +786,7 @@ export const DraftingBoard2D: React.FC<DraftingBoard2DProps> = ({
           type="button"
           onClick={() => {
             setDragStart(null);
+            setSelected2D(null);
             onChangeBlueprint(createStarterBlueprint());
           }}
           className="flex items-center justify-center gap-1 rounded-lg border border-slate-700 bg-slate-900 py-1.5 text-[11px] font-semibold text-slate-200 hover:bg-slate-800 cursor-pointer"
@@ -615,6 +800,7 @@ export const DraftingBoard2D: React.FC<DraftingBoard2DProps> = ({
           type="button"
           onClick={() => {
             setDragStart(null);
+            setSelected2D(null);
             onChangeBlueprint(createEmptyBlueprint(blueprint.name));
           }}
           className="flex items-center justify-center gap-1 rounded-lg border border-slate-700 bg-slate-900 py-1.5 text-[11px] font-semibold text-slate-200 hover:text-rose-300 cursor-pointer"
