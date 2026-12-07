@@ -151,6 +151,14 @@ export const PieceIcon: React.FC<{ type: PieceType; className?: string }> = ({
           <circle cx="24" cy="16" r="1" fill="currentColor" />
         </svg>
       );
+    case 'floor_screed':
+      return (
+        <svg viewBox="0 0 32 32" fill="none" className={className}>
+          <path d="M4 19L16 14L28 19L16 24L4 19Z" fill="currentColor" fillOpacity="0.28" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+          <path d="M4 19V22L16 27L28 22V19" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+          <line x1="9" y1="15" x2="22" y2="10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+        </svg>
+      );
     case 'roof_tiles':
       return (
         <svg viewBox="0 0 32 32" fill="none" className={className}>

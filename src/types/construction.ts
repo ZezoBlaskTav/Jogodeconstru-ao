@@ -12,6 +12,7 @@ export type PieceType =
   | 'formwork_column'
   | 'formwork_beam'
   | 'formwork_slab'
+  | 'floor_screed'
   | 'wood_post'
   | 'wood_beam'
   | 'wood_rafter'
@@ -24,7 +25,7 @@ export type FormworkPieceType =
   | 'formwork_beam'
   | 'formwork_slab';
 
-export type ConstructionStage = 'dig' | 'foundation' | 'brick' | 'concrete' | 'wood';
+export type ConstructionStage = 'dig' | 'foundation' | 'brick' | 'concrete' | 'wood' | 'finish';
 
 export type ActiveTool =
   | 'dig_trench'
@@ -34,6 +35,9 @@ export type ActiveTool =
   | 'nail'
   | 'pour_concrete'
   | 'strip_formwork'
+  | 'apply_chapisco'
+  | 'apply_reboco'
+  | 'level_screed'
   | 'measure'
   | 'demolish';
 
@@ -43,7 +47,56 @@ export type SimTool = 'orbit' | 'impact' | 'load';
 
 export type WindLevel = 0 | 1 | 2 | 3;
 
-export type LateralTab = 'tools' | 'budget';
+export type LateralTab = 'tools' | 'drafting' | 'budget';
+
+export type DraftingTool =
+  | 'pillar'
+  | 'beam'
+  | 'wall'
+  | 'door'
+  | 'window'
+  | 'screed'
+  | 'erase';
+
+export interface BlueprintPillar {
+  id: string;
+  x: number;
+  z: number;
+  size: number;
+}
+
+export interface BlueprintBeam {
+  id: string;
+  x1: number;
+  z1: number;
+  x2: number;
+  z2: number;
+}
+
+export interface BlueprintWall {
+  id: string;
+  x1: number;
+  z1: number;
+  x2: number;
+  z2: number;
+  kind: 'wall' | 'door' | 'window';
+}
+
+export interface BlueprintScreedZone {
+  id: string;
+  x1: number;
+  z1: number;
+  x2: number;
+  z2: number;
+}
+
+export interface BlueprintPlan {
+  name: string;
+  pillars: BlueprintPillar[];
+  beams: BlueprintBeam[];
+  walls: BlueprintWall[];
+  screedZones: BlueprintScreedZone[];
+}
 
 export interface ConcreteMixRecipe {
   cementBags: number; // 1..4
@@ -54,9 +107,9 @@ export interface ConcreteMixRecipe {
 
 export interface ConcretePourState {
   filled: boolean;
-  /** Liters already poured into this formwork */
+  /** Liters already poured into this formwork or screed */
   pouredLiters: number;
-  /** Total liters required based on formwork inner dimensions */
+  /** Total liters required based on inner dimensions */
   requiredLiters: number;
   /** 0..100 curing percentage */
   curePercent: number;
@@ -68,12 +121,19 @@ export interface ConcretePourState {
   stripped: boolean;
 }
 
+export interface WallCoatingState {
+  hasChapisco: boolean;
+  hasReboco: boolean;
+  /** True if reboco was applied directly over bare brick without chapisco (peels off in physics!) */
+  rebocoDetached: boolean;
+}
+
 export interface PlacedPiece {
   id: string;
   type: PieceType;
   position: [number, number, number]; // [x, y_bottom, z]
   rotationQuarter: 0 | 1 | 2 | 3;
-  /** Optional custom [W, H, D] dimensions for resizable formwork/cast concrete */
+  /** Optional custom [W, H, D] dimensions for resizable formwork / screed / cast concrete */
   customDimensions?: [number, number, number];
   nailedToIds?: string[];
   nailLocalPositions?: [number, number, number][];
@@ -81,8 +141,12 @@ export interface PlacedPiece {
   braced?: boolean;
   /** Number of brace clamps applied (scaled by formwork size) */
   braceCount?: number;
-  /** Concrete pour and curing state inside formwork */
+  /** Concrete pour and curing state inside formwork or floor screed */
   concrete?: ConcretePourState;
+  /** Sequential wall coating state (Etapa 1: Chapisco -> Etapa 2: Reboco) */
+  coating?: WallCoatingState;
+  /** True once floor_screed has been leveled/troweled (sarrafeado) */
+  screedLeveled?: boolean;
 }
 
 export interface PieceCatalogItem {
@@ -100,6 +164,8 @@ export interface PieceCatalogItem {
   isWood?: boolean;
   isMasonry?: boolean;
   isFormwork?: boolean;
+  isScreed?: boolean;
+  canCoat?: boolean;
   slopeAngleRad?: number;
 }
 
@@ -136,6 +202,9 @@ export interface PricingConfig {
   formworkBoardPerM2: number;
   formworkBraceBrl: number;
   steelRebarPerKg: number;
+  chapiscoPerM2: number;
+  rebocoPerM2: number;
+  screedPerM2: number;
   cementBagBrl: number;
   sandPartBrl: number;
   gravelPartBrl: number;
@@ -152,6 +221,11 @@ export interface CostBreakdown {
   formworkBrl: number;
   concreteMixerBrl: number;
   woodRoofBrl: number;
+  coatingBrl: number;
+  chapiscoAreaM2: number;
+  rebocoAreaM2: number;
+  screedBrl: number;
+  screedAreaM2: number;
   steelKg: number;
   steelBrl: number;
   laborHours: number;
@@ -170,6 +244,7 @@ export interface ProjectMetrics {
   unnailedWoodCount: number;
   unbondedBrickCount: number;
   uncuredConcreteCount: number;
+  detachedRebocoCount: number;
   unstableCount: number;
   brokenGlassCount: number;
 }
@@ -182,6 +257,7 @@ export interface ProjectFileV3 {
   mixerSpentBrl?: number;
   mixerUsage?: MixerUsageTotals;
   pricing?: PricingConfig;
+  blueprint?: BlueprintPlan;
   terrainHeights: number[];
   terrainPrepared: boolean[];
   pieces: PlacedPiece[];

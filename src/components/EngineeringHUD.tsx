@@ -14,7 +14,10 @@ import {
   Home,
   Layers,
   Magnet,
+  Maximize2,
   Package,
+  Paintbrush,
+  PenTool,
   Play,
   RefreshCw,
   RotateCcw,
@@ -22,6 +25,7 @@ import {
   Ruler,
   Shovel,
   Sliders,
+  Sparkles,
   Trash2,
   Unlock,
   Upload,
@@ -40,7 +44,10 @@ import {
   getPieceBaseDimensions,
   getPieceCostBrl,
   getRequiredBracesCount,
+  getScreedAreaM2,
+  getScreedCostBrl,
   PIECE_CATALOG,
+  SCREED_LIMITS,
   STAGE_LABELS,
   STAGE_ORDER,
   STAGE_PIECES,
@@ -49,6 +56,7 @@ import {
 import {
   ActiveTool,
   AppMode,
+  BlueprintPlan,
   ConcreteMixRecipe,
   ConstructionStage,
   CostBreakdown,
@@ -63,6 +71,7 @@ import {
   SimTool,
   WindLevel,
 } from '../types/construction';
+import { DraftingBoard2D } from './DraftingBoard2D';
 import { PieceIcon } from './PieceIcons';
 
 interface EngineeringHUDProps {
@@ -76,6 +85,8 @@ interface EngineeringHUDProps {
   pricing: PricingConfig;
   mixerUsage: MixerUsageTotals;
   pieces: PlacedPiece[];
+  blueprint: BlueprintPlan;
+  gabaritoVisible: boolean;
   selectedType: PieceType;
   rotationQuarter: 0 | 1 | 2 | 3;
   smartSnap: boolean;
@@ -89,6 +100,7 @@ interface EngineeringHUDProps {
   readyConcreteLiters: number;
   readyConcreteMPa: number;
   formworkSizes: Record<FormworkPieceType, [number, number, number]>;
+  screedSize: [number, number, number];
   selectedFormworkId: string | null;
   measurements: MeasurementRecord[];
   onToggleMode: () => void;
@@ -109,7 +121,12 @@ interface EngineeringHUDProps {
     axisIndex: 0 | 1 | 2,
     value: number,
   ) => void;
+  onUpdateScreedSize: (axisIndex: 0 | 1 | 2, value: number) => void;
+  onAutoFitScreed: () => void;
   onSelectFormwork: (id: string | null) => void;
+  onChangeBlueprint: (next: BlueprintPlan) => void;
+  onToggleGabarito: () => void;
+  onSaveBlueprint: () => void;
   onUpdatePricing: (updater: (prev: PricingConfig) => PricingConfig) => void;
   onResetPricing: () => void;
   onRemoveMeasurement: (id: string) => void;
@@ -186,6 +203,8 @@ export const EngineeringHUD: React.FC<EngineeringHUDProps> = ({
   pricing,
   mixerUsage,
   pieces,
+  blueprint,
+  gabaritoVisible,
   selectedType,
   rotationQuarter,
   smartSnap,
@@ -199,6 +218,7 @@ export const EngineeringHUD: React.FC<EngineeringHUDProps> = ({
   readyConcreteLiters,
   readyConcreteMPa,
   formworkSizes,
+  screedSize,
   selectedFormworkId,
   measurements,
   onToggleMode,
@@ -215,7 +235,12 @@ export const EngineeringHUD: React.FC<EngineeringHUDProps> = ({
   onMixConcreteBatch,
   onAdvanceCure,
   onUpdateFormworkSize,
+  onUpdateScreedSize,
+  onAutoFitScreed,
   onSelectFormwork,
+  onChangeBlueprint,
+  onToggleGabarito,
+  onSaveBlueprint,
   onUpdatePricing,
   onResetPricing,
   onRemoveMeasurement,
@@ -362,6 +387,17 @@ export const EngineeringHUD: React.FC<EngineeringHUDProps> = ({
                 </div>
               </>
             )}
+            {metrics.detachedRebocoCount > 0 && mode === 'build' && (
+              <>
+                <div className="h-6 w-px bg-slate-800" />
+                <div>
+                  <div className="text-[10px] text-rose-400">Reboco s/ Chap.</div>
+                  <div className="font-mono font-semibold text-rose-300 tabular-nums">
+                    {metrics.detachedRebocoCount}
+                  </div>
+                </div>
+              </>
+            )}
             {mode === 'simulate' && (
               <>
                 <div className="h-6 w-px bg-slate-800" />
@@ -492,25 +528,41 @@ export const EngineeringHUD: React.FC<EngineeringHUDProps> = ({
         {mode === 'build' && (
           <aside className="pointer-events-auto flex items-start gap-1.5 max-h-full">
             {!sidebarCollapsed && (
-              <div className="flex flex-col w-[340px] max-w-[85vw] max-h-[calc(100vh-120px)] rounded-xl border border-slate-700/85 bg-slate-950/96 shadow-2xl overflow-hidden">
-                {/* Lateral Panel Main Tabs: Obra & Ferramentas vs Valores */}
-                <div className="grid grid-cols-2 border-b border-slate-800 bg-slate-900/90 p-1 gap-1 shrink-0">
+              <div
+                className={`flex flex-col max-w-[90vw] max-h-[calc(100vh-120px)] rounded-xl border border-slate-700/85 bg-slate-950/96 shadow-2xl overflow-hidden transition-all ${
+                  lateralTab === 'drafting' ? 'w-[430px]' : 'w-[350px]'
+                }`}
+              >
+                {/* Lateral Panel Main Tabs: Obra, Prancheta 2D, Valores */}
+                <div className="grid grid-cols-3 border-b border-slate-800 bg-slate-900/90 p-1 gap-1 shrink-0">
                   <button
                     type="button"
                     onClick={() => onSelectLateralTab('tools')}
-                    className={`flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-semibold cursor-pointer transition-colors ${
+                    className={`flex items-center justify-center gap-1 rounded-lg py-1.5 text-[11px] font-semibold cursor-pointer transition-colors ${
                       lateralTab === 'tools'
                         ? 'bg-amber-500 text-slate-950'
                         : 'text-slate-300 hover:bg-slate-800'
                     }`}
                   >
                     <Hammer className="h-3.5 w-3.5" />
-                    <span>Obra &amp; Ferramentas</span>
+                    <span>Obra</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSelectLateralTab('drafting')}
+                    className={`flex items-center justify-center gap-1 rounded-lg py-1.5 text-[11px] font-semibold cursor-pointer transition-colors ${
+                      lateralTab === 'drafting'
+                        ? 'bg-sky-500 text-slate-950'
+                        : 'text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    <PenTool className="h-3.5 w-3.5" />
+                    <span>Prancheta</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => onSelectLateralTab('budget')}
-                    className={`flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-semibold cursor-pointer transition-colors ${
+                    className={`flex items-center justify-center gap-1 rounded-lg py-1.5 text-[11px] font-semibold cursor-pointer transition-colors ${
                       lateralTab === 'budget'
                         ? 'bg-emerald-500 text-slate-950'
                         : costBreakdown.overBudget
@@ -521,14 +573,22 @@ export const EngineeringHUD: React.FC<EngineeringHUDProps> = ({
                     <Wallet className="h-3.5 w-3.5" />
                     <span>Valores</span>
                     {costBreakdown.overBudget && (
-                      <AlertTriangle className="h-3.5 w-3.5 text-rose-400" />
+                      <AlertTriangle className="h-3 w-3 text-rose-400" />
                     )}
                   </button>
                 </div>
 
                 {/* Lateral Scrollable Content */}
                 <div className="flex-1 overflow-y-auto p-2.5 space-y-3">
-                  {lateralTab === 'tools' ? (
+                  {lateralTab === 'drafting' ? (
+                    <DraftingBoard2D
+                      blueprint={blueprint}
+                      gabaritoVisible={gabaritoVisible}
+                      onChangeBlueprint={onChangeBlueprint}
+                      onToggleGabarito={onToggleGabarito}
+                      onSaveBlueprint={onSaveBlueprint}
+                    />
+                  ) : lateralTab === 'tools' ? (
                     <>
                       {/* Quick Global Site Tools: Trena, Girar, Snap, Demolir */}
                       <div className="grid grid-cols-4 gap-1">
@@ -1081,6 +1141,204 @@ export const EngineeringHUD: React.FC<EngineeringHUDProps> = ({
                               </div>
                             </div>
                           </div>
+                        ) : stage === 'finish' ? (
+                          /* Stage 6: Sequential Wall Coating (Chapisco -> Reboco) & Contrapiso */
+                          <div className="space-y-2.5">
+                            {/* Sequential 2-Stage Coating */}
+                            <div className="rounded-lg border border-slate-800 bg-slate-900/90 p-2.5 space-y-2">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[11px] font-bold text-amber-300">
+                                  Revestimento em 2 Etapas
+                                </span>
+                                <span className="text-[10px] font-mono text-slate-400 tabular-nums">
+                                  {costBreakdown.chapiscoAreaM2}m² / {costBreakdown.rebocoAreaM2}m²
+                                </span>
+                              </div>
+
+                              <div className="grid grid-cols-2 gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onSelectTool(
+                                      activeTool === 'apply_chapisco' ? 'place' : 'apply_chapisco',
+                                    )
+                                  }
+                                  className={`flex flex-col items-start rounded-lg border px-2.5 py-2 text-left cursor-pointer transition-colors ${
+                                    activeTool === 'apply_chapisco'
+                                      ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                                      : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-amber-500/50'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-1.5 text-[11px] font-bold">
+                                    <Sparkles className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                                    <span>1. Chapisco</span>
+                                  </div>
+                                  <span className="text-[9px] text-slate-400 mt-0.5">
+                                    Camada áspera aderente
+                                  </span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onSelectTool(
+                                      activeTool === 'apply_reboco' ? 'place' : 'apply_reboco',
+                                    )
+                                  }
+                                  className={`flex flex-col items-start rounded-lg border px-2.5 py-2 text-left cursor-pointer transition-colors ${
+                                    activeTool === 'apply_reboco'
+                                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                                      : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-emerald-500/50'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-1.5 text-[11px] font-bold">
+                                    <Paintbrush className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                                    <span>2. Reboco</span>
+                                  </div>
+                                  <span className="text-[9px] text-slate-400 mt-0.5">
+                                    Exige chapisco antes
+                                  </span>
+                                </button>
+                              </div>
+
+                              {metrics.detachedRebocoCount > 0 && (
+                                <div className="flex items-start gap-1.5 rounded border border-rose-500/50 bg-rose-950/60 px-2 py-1.5 text-[10px] text-rose-200">
+                                  <AlertTriangle className="h-3.5 w-3.5 text-rose-400 shrink-0 mt-0.5" />
+                                  <span>
+                                    {metrics.detachedRebocoCount} parede(s) com reboco sem chapisco —
+                                    desplacará na simulação física!
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Floor Screed (Contrapiso) */}
+                            <div className="rounded-lg border border-slate-800 bg-slate-900/90 p-2.5 space-y-2">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[11px] font-bold text-emerald-300">
+                                  Contrapiso Nivelado
+                                </span>
+                                <span className="text-[10px] font-mono text-emerald-400 tabular-nums">
+                                  {formatCurrency(getScreedCostBrl(screedSize, pricing))}
+                                </span>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => onSelectType('floor_screed')}
+                                className={`flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors cursor-pointer ${
+                                  activeTool === 'place' && selectedType === 'floor_screed'
+                                    ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                                    : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-slate-500'
+                                }`}
+                              >
+                                <PieceIcon
+                                  type="floor_screed"
+                                  className="h-5 w-5 text-emerald-400 shrink-0"
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-[11px] font-semibold">
+                                    Posicionar Placa de Contrapiso
+                                  </div>
+                                  <div className="text-[10px] text-slate-400 font-mono tabular-nums">
+                                    {getScreedAreaM2(screedSize)} m² ·{' '}
+                                    {getFormworkConcreteLiters('floor_screed', screedSize)} L
+                                  </div>
+                                </div>
+                              </button>
+
+                              {/* Screed Size Sliders + Auto-Fit */}
+                              <div className="space-y-1.5 pt-1">
+                                {([0, 1, 2] as const).map((axis) => (
+                                  <div key={axis} className="space-y-0.5">
+                                    <div className="flex justify-between text-[10px] text-slate-300">
+                                      <span>{SCREED_LIMITS.labels[axis]}</span>
+                                      <span className="font-mono font-semibold text-white tabular-nums">
+                                        {screedSize[axis].toFixed(2)} m
+                                      </span>
+                                    </div>
+                                    <input
+                                      type="range"
+                                      min={SCREED_LIMITS.min[axis]}
+                                      max={SCREED_LIMITS.max[axis]}
+                                      step={SCREED_LIMITS.step[axis]}
+                                      value={screedSize[axis]}
+                                      onChange={(e) =>
+                                        onUpdateScreedSize(axis, parseFloat(e.target.value))
+                                      }
+                                      className="w-full accent-emerald-400 cursor-pointer"
+                                    />
+                                  </div>
+                                ))}
+
+                                <button
+                                  type="button"
+                                  onClick={onAutoFitScreed}
+                                  className="flex w-full items-center justify-center gap-1.5 rounded border border-sky-500/40 bg-sky-950/40 py-1 text-[10px] font-semibold text-sky-200 hover:bg-sky-900/50 cursor-pointer"
+                                >
+                                  <Maximize2 className="h-3 w-3" />
+                                  Ajustar ao Ambiente / Gabarito
+                                </button>
+                              </div>
+
+                              <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-slate-800">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onSelectTool(
+                                      activeTool === 'pour_concrete' ? 'place' : 'pour_concrete',
+                                    )
+                                  }
+                                  className={`flex items-center justify-center gap-1 rounded-lg border py-1.5 text-[10px] font-semibold cursor-pointer ${
+                                    activeTool === 'pour_concrete'
+                                      ? 'border-sky-400 bg-sky-500/25 text-sky-200'
+                                      : 'border-sky-500/40 bg-sky-950/35 text-sky-300 hover:bg-sky-900/40'
+                                  }`}
+                                >
+                                  <Droplets className="h-3.5 w-3.5 shrink-0" />
+                                  Lançar ({readyConcreteLiters}L)
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onSelectTool(
+                                      activeTool === 'level_screed' ? 'place' : 'level_screed',
+                                    )
+                                  }
+                                  className={`flex items-center justify-center gap-1 rounded-lg border py-1.5 text-[10px] font-semibold cursor-pointer ${
+                                    activeTool === 'level_screed'
+                                      ? 'border-emerald-400 bg-emerald-500/25 text-emerald-200'
+                                      : 'border-emerald-500/40 bg-emerald-950/35 text-emerald-300 hover:bg-emerald-900/40'
+                                  }`}
+                                >
+                                  <Layers className="h-3.5 w-3.5 shrink-0" />
+                                  Sarrafear / Nivelar
+                                </button>
+
+                                <button
+                                  type="button"
+                                  disabled={isMixing}
+                                  onClick={onMixConcreteBatch}
+                                  className="flex items-center justify-center gap-1 rounded-lg border border-amber-500/50 bg-amber-500/15 py-1.5 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/25 cursor-pointer disabled:opacity-50"
+                                >
+                                  <RefreshCw
+                                    className={`h-3 w-3 ${isMixing ? 'animate-spin' : ''}`}
+                                  />
+                                  Betoneira (+{mixEval.yieldLiters}L)
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={onAdvanceCure}
+                                  className="flex items-center justify-center gap-1 rounded-lg border border-slate-700 bg-slate-950 py-1.5 text-[10px] font-semibold text-slate-200 hover:bg-slate-800 cursor-pointer"
+                                >
+                                  <FastForward className="h-3 w-3 text-emerald-400" />
+                                  Avançar Cura
+                                </button>
+                              </div>
+                            </div>
+                          </div>
                         ) : (
                           /* Foundation / Brick / Wood Piece Selection */
                           <div className="space-y-2">
@@ -1313,6 +1571,25 @@ export const EngineeringHUD: React.FC<EngineeringHUDProps> = ({
                           </span>
                         </div>
 
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-slate-300">
+                            Chapisco ({costBreakdown.chapiscoAreaM2} m²) &amp; Reboco (
+                            {costBreakdown.rebocoAreaM2} m²)
+                          </span>
+                          <span className="font-mono font-semibold text-slate-100 tabular-nums">
+                            {formatCurrency(costBreakdown.coatingBrl)}
+                          </span>
+                        </div>
+
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-slate-300">
+                            Contrapiso ({costBreakdown.screedAreaM2} m²)
+                          </span>
+                          <span className="font-mono font-semibold text-slate-100 tabular-nums">
+                            {formatCurrency(costBreakdown.screedBrl)}
+                          </span>
+                        </div>
+
                         <div className="flex justify-between text-[11px] pt-1 border-t border-slate-800/80">
                           <span className="text-amber-300">
                             Mão de Obra ({costBreakdown.laborHours.toFixed(1)} h)
@@ -1511,6 +1788,37 @@ export const EngineeringHUD: React.FC<EngineeringHUDProps> = ({
                                 onUpdatePricing((p) => ({ ...p, waterLiterBrl: v }))
                               }
                             />
+
+                            <div className="pt-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                              Revestimento &amp; Contrapiso
+                            </div>
+                            <PriceInputRow
+                              label="Chapisco (etapa 1)"
+                              unit="R$/m²"
+                              step={1}
+                              value={pricing.chapiscoPerM2}
+                              onChange={(v) =>
+                                onUpdatePricing((p) => ({ ...p, chapiscoPerM2: v }))
+                              }
+                            />
+                            <PriceInputRow
+                              label="Reboco liso (etapa 2)"
+                              unit="R$/m²"
+                              step={1}
+                              value={pricing.rebocoPerM2}
+                              onChange={(v) =>
+                                onUpdatePricing((p) => ({ ...p, rebocoPerM2: v }))
+                              }
+                            />
+                            <PriceInputRow
+                              label="Contrapiso nivelado"
+                              unit="R$/m²"
+                              step={2}
+                              value={pricing.screedPerM2}
+                              onChange={(v) =>
+                                onUpdatePricing((p) => ({ ...p, screedPerM2: v }))
+                              }
+                            />
                           </div>
                         )}
 
@@ -1669,6 +1977,12 @@ export const EngineeringHUD: React.FC<EngineeringHUDProps> = ({
                 <strong className="text-white">Valores:</strong> Acompanhe orçamento, saldo e custo por material na aba lateral.
               </li>
               <li>
+                <strong className="text-white">Prancheta 2D:</strong> Desenhe a planta baixa em metros e projete o gabarito (linhas e estacas) no solo 3D.
+              </li>
+              <li>
+                <strong className="text-white">Revestimento &amp; Contrapiso:</strong> Aplique Chapisco antes do Reboco (senão desplaca na física) e sarrafeie o Contrapiso.
+              </li>
+              <li>
                 <strong className="text-white">Teclas:</strong> M (Trena) · R (Girar) · X (Demolir) · H (Recolher painel)
               </li>
             </ul>
@@ -1685,7 +1999,9 @@ export const EngineeringHUD: React.FC<EngineeringHUDProps> = ({
               (statusBanner ?? ghostHint)?.startsWith('Colisão') ||
               (statusBanner ?? ghostHint)?.startsWith('Fora') ||
               (statusBanner ?? ghostHint)?.startsWith('Atenção') ||
-              (statusBanner ?? ghostHint)?.includes('VAZOU')
+              (statusBanner ?? ghostHint)?.includes('VAZOU') ||
+              (statusBanner ?? ghostHint)?.includes('SEM CHAPISCO') ||
+              (statusBanner ?? ghostHint)?.includes('DESPLACAR')
                 ? 'border-amber-500/70 bg-slate-950/95 text-amber-200'
                 : 'border-slate-700 bg-slate-950/94 text-slate-200'
             }`}

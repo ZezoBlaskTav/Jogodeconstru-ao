@@ -6,7 +6,7 @@ import {
   PIECE_CATALOG,
 } from '../data/catalog';
 import { getFootprintTerrainStats, getTerrainHeightAt } from '../data/sampleProject';
-import { PieceType, PlacedPiece, TerrainState } from '../types/construction';
+import { BlueprintPlan, PieceType, PlacedPiece, TerrainState } from '../types/construction';
 
 const PAD_LIMIT = 7.75;
 
@@ -59,6 +59,66 @@ function snapToStep(val: number, step: number): number {
   return Math.round(val / step) * step;
 }
 
+function isFoundationOrBeam(t: PieceType): boolean {
+  return (
+    t === 'foundation_beam' ||
+    t === 'foundation_pad' ||
+    t === 'foundation_pile' ||
+    t === 'formwork_foundation'
+  );
+}
+
+function isColumnPiece(t: PieceType): boolean {
+  return t === 'concrete_column' || t === 'formwork_column';
+}
+
+function isUpperBeamPiece(t: PieceType): boolean {
+  return t === 'concrete_lintel' || t === 'formwork_beam';
+}
+
+/**
+ * Find perpendicular crossing beam/foundation near a point along a primary beam
+ * so column formwork snaps cleanly onto corner/T beam nodes.
+ */
+function findCrossingBeamAxis(
+  hitPiece: PlacedPiece,
+  hitPoint: THREE.Vector3,
+  beamAlongX: boolean,
+  existingPieces: PlacedPiece[],
+): { x: number; z: number } | null {
+  const hx = hitPiece.position[0];
+  const hz = hitPiece.position[2];
+  let bestDist = 0.52;
+  let bestCoord: { x: number; z: number } | null = null;
+
+  for (const other of existingPieces) {
+    if (other.id === hitPiece.id) continue;
+    if (!isFoundationOrBeam(other.type)) continue;
+    if (Math.abs(other.position[1] - hitPiece.position[1]) > 0.28) continue;
+    const [ow, , od] = getRotatedDimensions(other.type, other.rotationQuarter, other.customDimensions);
+    const otherAlongX = ow >= od;
+    if (otherAlongX === beamAlongX) continue;
+
+    if (beamAlongX) {
+      // Other runs along Z, check if its X is near hitPoint.x and its Z span covers hz
+      const dx = Math.abs(other.position[0] - hitPoint.x);
+      const zSpanOk = hz >= other.position[2] - od / 2 - 0.35 && hz <= other.position[2] + od / 2 + 0.35;
+      if (dx < bestDist && zSpanOk) {
+        bestDist = dx;
+        bestCoord = { x: other.position[0], z: hz };
+      }
+    } else {
+      const dz = Math.abs(other.position[2] - hitPoint.z);
+      const xSpanOk = hx >= other.position[0] - ow / 2 - 0.35 && hx <= other.position[0] + ow / 2 + 0.35;
+      if (dz < bestDist && xSpanOk) {
+        bestDist = dz;
+        bestCoord = { x: hx, z: other.position[2] };
+      }
+    }
+  }
+  return bestCoord;
+}
+
 export function computeSmartSnap(
   pieceType: PieceType,
   rotationQuarter: 0 | 1 | 2 | 3,
@@ -69,6 +129,7 @@ export function computeSmartSnap(
   terrain: TerrainState,
   smartSnapEnabled: boolean,
   customDimensions?: [number, number, number],
+  blueprint?: BlueprintPlan | null,
 ): SnapResult {
   const catalogItem = PIECE_CATALOG[pieceType];
   const [newW, newH, newD] = getRotatedDimensions(pieceType, rotationQuarter, customDimensions);
@@ -76,6 +137,7 @@ export function computeSmartSnap(
   let x = hitPoint.x;
   let y = 0;
   let z = hitPoint.z;
+  let snappedToNodeLabel: string | undefined;
 
   if (!smartSnapEnabled) {
     if (hitPiece) {
@@ -140,14 +202,12 @@ export function computeSmartSnap(
       } else if (
         (pieceType === 'brick_course' ||
           pieceType === 'window_frame' ||
-          pieceType === 'concrete_lintel' ||
-          pieceType === 'formwork_beam') &&
+          isUpperBeamPiece(pieceType)) &&
         (PIECE_CATALOG[hitPiece.type].isMasonry ||
           hitPiece.type === 'foundation_beam' ||
           hitPiece.type === 'formwork_foundation' ||
           hitPiece.type === 'window_frame' ||
-          hitPiece.type === 'concrete_lintel' ||
-          hitPiece.type === 'formwork_beam') &&
+          isUpperBeamPiece(hitPiece.type)) &&
         rotationQuarter % 2 === hitPiece.rotationQuarter % 2
       ) {
         if (pieceType === 'brick_course') {
@@ -164,26 +224,71 @@ export function computeSmartSnap(
           x = hx;
           z = hz;
         }
-      } else if (
-        (pieceType === 'concrete_column' || pieceType === 'formwork_column') &&
-        (hitPiece.type === 'foundation_pad' ||
-          hitPiece.type === 'foundation_pile' ||
-          hitPiece.type === 'foundation_beam' ||
-          hitPiece.type === 'formwork_foundation')
-      ) {
-        x =
-          (hitPiece.type === 'foundation_beam' || hitPiece.type === 'formwork_foundation') &&
-          rotationQuarter % 2 === 0
-            ? snapToStep(hitPoint.x, 0.25)
-            : hx;
-        z =
-          (hitPiece.type === 'foundation_beam' || hitPiece.type === 'formwork_foundation') &&
-          rotationQuarter % 2 === 1
-            ? snapToStep(hitPoint.z, 0.25)
-            : hz;
+      } else if (isColumnPiece(pieceType) && isFoundationOrBeam(hitPiece.type)) {
+        // Precise Pillar/Formwork Column alignment onto Pad, Pile, or Foundation Beam nodes
+        if (hitPiece.type === 'foundation_pad' || hitPiece.type === 'foundation_pile') {
+          x = hx;
+          z = hz;
+          snappedToNodeLabel = `Eixo centrado sobre ${PIECE_CATALOG[hitPiece.type].shortLabel}`;
+        } else {
+          // Foundation beam / formwork foundation — MUST inspect hitPiece orientation, not column's!
+          const beamAlongX = hw >= hd;
+          const nodeMatch = findCrossingBeamAxis(hitPiece, hitPoint, beamAlongX, existingPieces);
+          if (nodeMatch) {
+            x = nodeMatch.x;
+            z = nodeMatch.z;
+            snappedToNodeLabel = 'Nó de encontro alinhado entre vigas de fundação';
+          } else if (beamAlongX) {
+            z = hz;
+            const leftFlush = hx - hw / 2 + newW / 2;
+            const rightFlush = hx + hw / 2 - newW / 2;
+            if (Math.abs(hitPoint.x - leftFlush) < 0.34) {
+              x = leftFlush;
+              snappedToNodeLabel = 'Face externa alinhada à extremidade esquerda da viga';
+            } else if (Math.abs(hitPoint.x - rightFlush) < 0.34) {
+              x = rightFlush;
+              snappedToNodeLabel = 'Face externa alinhada à extremidade direita da viga';
+            } else {
+              x = snapToStep(hitPoint.x, 0.25);
+              snappedToNodeLabel = 'Eixo do pilar alinhado ao eixo da viga baldrame';
+            }
+          } else {
+            x = hx;
+            const frontFlush = hz - hd / 2 + newD / 2;
+            const backFlush = hz + hd / 2 - newD / 2;
+            if (Math.abs(hitPoint.z - frontFlush) < 0.34) {
+              z = frontFlush;
+              snappedToNodeLabel = 'Face externa alinhada à extremidade frontal da viga';
+            } else if (Math.abs(hitPoint.z - backFlush) < 0.34) {
+              z = backFlush;
+              snappedToNodeLabel = 'Face externa alinhada à extremidade posterior da viga';
+            } else {
+              z = snapToStep(hitPoint.z, 0.25);
+              snappedToNodeLabel = 'Eixo do pilar alinhado ao eixo da viga baldrame';
+            }
+          }
+        }
+      } else if (isUpperBeamPiece(pieceType) && isColumnPiece(hitPiece.type)) {
+        // Align beam/lintel end flush on top of column outer face
+        const beamAlongX = newW >= newD;
+        if (beamAlongX) {
+          z = hz;
+          const dir = hitPoint.x >= hx ? 1 : -1;
+          x = hx + dir * (newW / 2 - hw / 2);
+        } else {
+          x = hx;
+          const dir = hitPoint.z >= hz ? 1 : -1;
+          z = hz + dir * (newD / 2 - hd / 2);
+        }
+        snappedToNodeLabel = 'Viga alinhada com face externa do pilar';
       } else if (pieceType === 'formwork_slab') {
         x = snapToStep(hitPoint.x, 0.25);
         z = snapToStep(hitPoint.z, 0.25);
+      } else if (pieceType === 'floor_screed') {
+        const stats = getFootprintTerrainStats(terrain, hitPoint.x, hitPoint.z, newW, newD);
+        x = snapToStep(hitPoint.x, 0.125);
+        z = snapToStep(hitPoint.z, 0.125);
+        y = stats.avgY;
       } else {
         const step = pieceType === 'wood_rafter' || pieceType === 'wood_beam' ? 0.25 : 0.125;
         x = snapToStep(hitPoint.x, step);
@@ -196,26 +301,97 @@ export function computeSmartSnap(
       x = snapToStep(hitPoint.x, 0.25);
       z = snapToStep(hitPoint.z, 0.25);
     } else {
-      y = hy;
+      // Side face contact
       const nx = Math.round(hitNormal.x);
       const nz = Math.round(hitNormal.z);
 
-      if (Math.abs(nx) > 0) {
-        x = hx + nx * (hw / 2 + newW / 2);
-        z = Math.abs(hitPoint.z - hz) < 0.35 ? hz : snapToStep(hitPoint.z, 0.19);
-      } else if (Math.abs(nz) > 0) {
-        z = hz + nz * (hd / 2 + newD / 2);
-        x = Math.abs(hitPoint.x - hx) < 0.35 ? hx : snapToStep(hitPoint.x, 0.19);
+      if (
+        (isFoundationOrBeam(pieceType) || isUpperBeamPiece(pieceType)) &&
+        (isColumnPiece(hitPiece.type) || isFoundationOrBeam(hitPiece.type))
+      ) {
+        // Align elevation cleanly: top-flush for upper beams, base-flush for foundation beams
+        y =
+          isUpperBeamPiece(pieceType) && isColumnPiece(hitPiece.type) && hitPoint.y > hy + hh * 0.55
+            ? hy + hh - newH
+            : hy;
+        if (Math.abs(nx) > 0) {
+          x = hx + nx * (hw / 2 + newW / 2);
+          z = hz;
+        } else if (Math.abs(nz) > 0) {
+          z = hz + nz * (hd / 2 + newD / 2);
+          x = hx;
+        }
+        snappedToNodeLabel = 'Viga encostada e alinhada ao eixo do apoio';
+      } else {
+        y = hy;
+        if (Math.abs(nx) > 0) {
+          x = hx + nx * (hw / 2 + newW / 2);
+          z = Math.abs(hitPoint.z - hz) < 0.35 ? hz : snapToStep(hitPoint.z, 0.19);
+        } else if (Math.abs(nz) > 0) {
+          z = hz + nz * (hd / 2 + newD / 2);
+          x = Math.abs(hitPoint.x - hx) < 0.35 ? hx : snapToStep(hitPoint.x, 0.19);
+        }
       }
     }
   } else {
-    const step = catalogItem.isFoundation || pieceType === 'brick_course' ? 0.25 : 0.19;
+    const step =
+      catalogItem.isFoundation || pieceType === 'brick_course' || pieceType === 'floor_screed'
+        ? 0.25
+        : 0.19;
     x = snapToStep(hitPoint.x, step);
     z = snapToStep(hitPoint.z, step);
 
+    // Optional magnetic snap to projected Blueprint (Gabarito) points/axes
+    if (blueprint) {
+      if (pieceType === 'floor_screed') {
+        for (const sz of blueprint.screedZones) {
+          const cx = (sz.x1 + sz.x2) / 2;
+          const cz = (sz.z1 + sz.z2) / 2;
+          if (Math.hypot(hitPoint.x - cx, hitPoint.z - cz) < 0.75) {
+            x = Number(cx.toFixed(3));
+            z = Number(cz.toFixed(3));
+            snappedToNodeLabel = 'Alinhado à área de contrapiso da Planta Baixa';
+            break;
+          }
+        }
+      } else if (isColumnPiece(pieceType) || pieceType === 'foundation_pad' || pieceType === 'foundation_pile') {
+        for (const bpPillar of blueprint.pillars) {
+          if (Math.hypot(hitPoint.x - bpPillar.x, hitPoint.z - bpPillar.z) < 0.45) {
+            x = bpPillar.x;
+            z = bpPillar.z;
+            snappedToNodeLabel = 'Alinhado ao pilar marcado no Gabarito 2D';
+            break;
+          }
+        }
+      } else if (pieceType === 'foundation_beam' || pieceType === 'formwork_foundation') {
+        for (const bpBeam of blueprint.beams) {
+          const beamX = Math.abs(bpBeam.x2 - bpBeam.x1) >= Math.abs(bpBeam.z2 - bpBeam.z1);
+          if (beamX && Math.abs(hitPoint.z - bpBeam.z1) < 0.35) {
+            z = bpBeam.z1;
+            const minBx = Math.min(bpBeam.x1, bpBeam.x2);
+            const maxBx = Math.max(bpBeam.x1, bpBeam.x2);
+            if (Math.abs(hitPoint.x - (minBx + newW / 2)) < 0.45) x = minBx + newW / 2;
+            else if (Math.abs(hitPoint.x - (maxBx - newW / 2)) < 0.45) x = maxBx - newW / 2;
+            snappedToNodeLabel = 'Alinhado ao eixo de baldrame do Gabarito 2D';
+            break;
+          } else if (!beamX && Math.abs(hitPoint.x - bpBeam.x1) < 0.35) {
+            x = bpBeam.x1;
+            const minBz = Math.min(bpBeam.z1, bpBeam.z2);
+            const maxBz = Math.max(bpBeam.z1, bpBeam.z2);
+            if (Math.abs(hitPoint.z - (minBz + newD / 2)) < 0.45) z = minBz + newD / 2;
+            else if (Math.abs(hitPoint.z - (maxBz - newD / 2)) < 0.45) z = maxBz - newD / 2;
+            snappedToNodeLabel = 'Alinhado ao eixo de baldrame do Gabarito 2D';
+            break;
+          }
+        }
+      }
+    }
+
+    // Snap adjacent to ground-level foundations/columns and align height cleanly
+    let matchedElevation: number | null = null;
     for (const other of existingPieces) {
       if (other.position[1] > 0.15) continue;
-      const [ow, , od] = getRotatedDimensions(
+      const [ow, oh, od] = getRotatedDimensions(
         other.type,
         other.rotationQuarter,
         other.customDimensions,
@@ -223,20 +399,39 @@ export function computeSmartSnap(
       const ox = other.position[0];
       const oz = other.position[2];
 
-      if (Math.abs(z - oz) < 0.28 && Math.abs(Math.abs(x - ox) - (ow / 2 + newW / 2)) < 0.32) {
-        x = ox + Math.sign(x - ox) * (ow / 2 + newW / 2);
-        z = oz;
-        break;
+      if (isColumnPiece(pieceType) && isFoundationOrBeam(other.type)) {
+        if (Math.abs(x - ox) < ow / 2 + 0.15 && Math.abs(z - oz) < od / 2 + 0.15) {
+          matchedElevation = other.position[1] + oh;
+          if (other.type === 'foundation_pad' || other.type === 'foundation_pile') {
+            x = ox;
+            z = oz;
+          }
+          break;
+        }
       }
-      if (Math.abs(x - ox) < 0.28 && Math.abs(Math.abs(z - oz) - (od / 2 + newD / 2)) < 0.32) {
-        z = oz + Math.sign(z - oz) * (od / 2 + newD / 2);
-        x = ox;
-        break;
+
+      if (pieceType !== 'floor_screed') {
+        if (Math.abs(z - oz) < 0.28 && Math.abs(Math.abs(x - ox) - (ow / 2 + newW / 2)) < 0.32) {
+          x = ox + Math.sign(x - ox) * (ow / 2 + newW / 2);
+          z = oz;
+          if (isFoundationOrBeam(pieceType) && isFoundationOrBeam(other.type)) {
+            matchedElevation = other.position[1];
+          }
+          break;
+        }
+        if (Math.abs(x - ox) < 0.28 && Math.abs(Math.abs(z - oz) - (od / 2 + newD / 2)) < 0.32) {
+          z = oz + Math.sign(z - oz) * (od / 2 + newD / 2);
+          x = ox;
+          if (isFoundationOrBeam(pieceType) && isFoundationOrBeam(other.type)) {
+            matchedElevation = other.position[1];
+          }
+          break;
+        }
       }
     }
 
     const stats = getFootprintTerrainStats(terrain, x, z, newW, newD);
-    y = stats.avgY;
+    y = matchedElevation !== null ? matchedElevation : stats.avgY;
   }
 
   x = Number(x.toFixed(4));
@@ -267,13 +462,15 @@ export function computeSmartSnap(
       continue;
     }
 
+    // Floor screed may sit inside perimeter foundation beams up to flush inner edges
+    const tol = pieceType === 'floor_screed' && isFoundationOrBeam(other.type) ? 0.08 : 0.03;
     const otherAABB = getPieceAABB(
       other.type,
       other.position,
       other.rotationQuarter,
       other.customDimensions,
     );
-    if (aabbOverlaps(candidateAABB, otherAABB, 0.03)) {
+    if (aabbOverlaps(candidateAABB, otherAABB, tol)) {
       return {
         position: [x, y, z],
         isValid: false,
@@ -282,8 +479,16 @@ export function computeSmartSnap(
     }
   }
 
-  let advisory: string | undefined;
-  if (catalogItem.isFoundation && !hitPiece) {
+  let advisory: string | undefined = snappedToNodeLabel;
+  if (pieceType === 'floor_screed') {
+    const stats = getFootprintTerrainStats(terrain, x, z, newW, newD);
+    const reqL = getFormworkConcreteLiters('floor_screed', customDimensions);
+    if (stats.preparedRatio < 0.25) {
+      advisory = `Atenção: solo sem compactação/lastro — regularize antes para evitar trincas (${reqL} L)`;
+    } else {
+      advisory = `Contrapiso ${newW.toFixed(2)}×${newD.toFixed(2)} m (esp. ${(newH * 100).toFixed(0)} cm · ${reqL} L da betoneira)`;
+    }
+  } else if (catalogItem.isFoundation && !hitPiece) {
     const stats = getFootprintTerrainStats(terrain, x, z, newW, newD);
     const minDepth = catalogItem.minDepthMeters ?? 0.25;
     const cap = catalogItem.loadCapacityKg ?? 4500;
@@ -292,7 +497,9 @@ export function computeSmartSnap(
     } else if (stats.preparedRatio < 0.35) {
       advisory = `Atenção: fundo sem lastro (${stats.avgY.toFixed(2)} m) — regularize com 'Lastro' para evitar recalque`;
     } else {
-      advisory = `Cava firme (${stats.avgY.toFixed(2)} m) com lastro · Cap. ${cap.toLocaleString('pt-BR')} kg`;
+      advisory =
+        snappedToNodeLabel ??
+        `Cava firme (${stats.avgY.toFixed(2)} m) com lastro · Cap. ${cap.toLocaleString('pt-BR')} kg`;
     }
   } else if (catalogItem.isMasonry && hitPiece && PIECE_CATALOG[hitPiece.type].isMasonry) {
     const simPiece: PlacedPiece = {
@@ -308,7 +515,9 @@ export function computeSmartSnap(
   } else if (catalogItem.isFormwork) {
     const reqBraces = getRequiredBracesCount(pieceType, customDimensions);
     const reqLiters = getFormworkConcreteLiters(pieceType, customDimensions);
-    advisory = `Fôrma ${newW.toFixed(2)}×${newH.toFixed(2)}×${newD.toFixed(2)} m · Requer ${reqBraces} travamentos e ${reqLiters} L de concreto`;
+    advisory = snappedToNodeLabel
+      ? `${snappedToNodeLabel} · ${reqBraces} travas · ${reqLiters} L`
+      : `Fôrma ${newW.toFixed(2)}×${newH.toFixed(2)}×${newD.toFixed(2)} m · Requer ${reqBraces} travamentos e ${reqLiters} L`;
   } else if (catalogItem.isWood) {
     advisory = 'Após posicionar, use Pregar (Martelo) para travar na estrutura';
   }
@@ -362,7 +571,8 @@ export function isMasonryPieceBonded(
         st.isFoundation ||
         s.piece.type === 'concrete_lintel' ||
         s.piece.type === 'formwork_beam' ||
-        s.piece.type === 'formwork_slab'
+        s.piece.type === 'formwork_slab' ||
+        s.piece.type === 'floor_screed'
       );
     })
   ) {

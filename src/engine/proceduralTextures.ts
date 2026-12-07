@@ -4,6 +4,11 @@ export interface MaterialLibrary {
   concrete: THREE.MeshStandardMaterial;
   concreteDark: THREE.MeshStandardMaterial;
   concreteFresh: THREE.MeshStandardMaterial;
+  chapisco: THREE.MeshStandardMaterial;
+  reboco: THREE.MeshStandardMaterial;
+  rebocoDamaged: THREE.MeshStandardMaterial;
+  screed: THREE.MeshStandardMaterial;
+  screedFresh: THREE.MeshStandardMaterial;
   brick: THREE.MeshStandardMaterial;
   mortar: THREE.MeshStandardMaterial;
   wood: THREE.MeshStandardMaterial;
@@ -186,6 +191,144 @@ function createMortarMaps(anisotropy: number) {
   return {
     map: configureTexture(albedoC, true, 1, 1, anisotropy),
     bumpMap: configureTexture(bumpC, false, 1, 1, anisotropy),
+  };
+}
+
+function createChapiscoMaps(anisotropy: number) {
+  const size = 512;
+  const rand = mulberry32(812);
+  const [albedoC, aCtx] = makeCanvas(size);
+  const [roughC, rCtx] = makeCanvas(size);
+  const [bumpC, bCtx] = makeCanvas(size);
+
+  // Underlying mortar/brick base visible through rough spattered peaks
+  aCtx.fillStyle = '#736f68';
+  aCtx.fillRect(0, 0, size, size);
+  rCtx.fillStyle = '#f2f2f2';
+  rCtx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#383838';
+  bCtx.fillRect(0, 0, size, size);
+
+  // Coarse gritty cement-sand spatter droplets & peaks
+  for (let i = 0; i < 14000; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const rad = 1.2 + rand() * 3.8;
+    const tone = 92 + Math.floor(rand() * 72);
+    aCtx.fillStyle = `rgba(${tone + 4},${tone + 2},${tone - 4},0.72)`;
+    aCtx.beginPath();
+    aCtx.arc(x, y, rad, 0, Math.PI * 2);
+    aCtx.fill();
+
+    const bv = 135 + Math.floor(rand() * 115);
+    bCtx.fillStyle = `rgba(${bv},${bv},${bv},0.8)`;
+    bCtx.beginPath();
+    bCtx.arc(x, y, rad * 0.9, 0, Math.PI * 2);
+    bCtx.fill();
+  }
+
+  return {
+    map: configureTexture(albedoC, true, 2, 1, anisotropy),
+    roughnessMap: configureTexture(roughC, false, 2, 1, anisotropy),
+    bumpMap: configureTexture(bumpC, false, 2, 1, anisotropy),
+  };
+}
+
+function createRebocoMaps(anisotropy: number) {
+  const size = 512;
+  const rand = mulberry32(919);
+  const [albedoC, aCtx] = makeCanvas(size);
+  const [bumpC, bCtx] = makeCanvas(size);
+  const [dmgC, dCtx] = makeCanvas(size);
+
+  // Smooth troweled mineral plaster (warm cement-lime off-white/gray)
+  aCtx.fillStyle = '#d4cec4';
+  aCtx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, size, size);
+
+  for (let i = 0; i < 320; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const rad = 16 + rand() * 44;
+    const v = 202 + Math.floor(rand() * 24);
+    aCtx.fillStyle = `rgba(${v},${v - 5},${v - 13},0.14)`;
+    aCtx.beginPath();
+    aCtx.arc(x, y, rad, 0, Math.PI * 2);
+    aCtx.fill();
+  }
+
+  for (let i = 0; i < 4500; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const v = 185 + Math.floor(rand() * 45);
+    aCtx.fillStyle = `rgba(${v},${v - 4},${v - 9},0.16)`;
+    aCtx.fillRect(x, y, 2, 2);
+    const bv = 114 + Math.floor(rand() * 28);
+    bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+    bCtx.fillRect(x, y, 2, 2);
+  }
+
+  // Cracked / delaminated version for reboco applied without chapisco
+  dCtx.drawImage(albedoC, 0, 0);
+  dCtx.strokeStyle = 'rgba(72,38,24,0.75)';
+  dCtx.lineWidth = 2.4;
+  for (let c = 0; c < 9; c++) {
+    let cx = rand() * size;
+    let cy = rand() * size;
+    dCtx.beginPath();
+    dCtx.moveTo(cx, cy);
+    for (let s = 0; s < 6; s++) {
+      cx += (rand() - 0.5) * 95;
+      cy += (rand() - 0.3) * 85;
+      dCtx.lineTo(cx, cy);
+    }
+    dCtx.stroke();
+  }
+
+  return {
+    map: configureTexture(albedoC, true, 1, 1, anisotropy),
+    damagedMap: configureTexture(dmgC, true, 1, 1, anisotropy),
+    bumpMap: configureTexture(bumpC, false, 1, 1, anisotropy),
+  };
+}
+
+function createScreedMaps(anisotropy: number) {
+  const size = 512;
+  const rand = mulberry32(1024);
+  const [albedoC, aCtx] = makeCanvas(size);
+  const [bumpC, bCtx] = makeCanvas(size);
+
+  aCtx.fillStyle = '#8b8e90';
+  aCtx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, size, size);
+
+  // Screed trowel arcs & fine sand aggregate
+  for (let i = 0; i < 160; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const v = 122 + Math.floor(rand() * 38);
+    aCtx.strokeStyle = `rgba(${v},${v + 2},${v + 3},0.18)`;
+    aCtx.lineWidth = 5;
+    aCtx.beginPath();
+    aCtx.arc(x, y, 22 + rand() * 32, 0.2, 2.3);
+    aCtx.stroke();
+  }
+
+  for (let i = 0; i < 6500; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const dark = rand() > 0.5;
+    aCtx.fillStyle = dark ? 'rgba(65,67,70,0.22)' : 'rgba(195,198,200,0.18)';
+    aCtx.fillRect(x, y, 2, 2);
+    bCtx.fillStyle = dark ? 'rgba(92,92,92,0.35)' : 'rgba(164,164,164,0.3)';
+    bCtx.fillRect(x, y, 2, 2);
+  }
+
+  return {
+    map: configureTexture(albedoC, true, 3, 3, anisotropy),
+    bumpMap: configureTexture(bumpC, false, 3, 3, anisotropy),
   };
 }
 
@@ -407,6 +550,9 @@ export function createMaterialLibrary(
   const anisotropy = isSoftwareGl ? 1 : Math.min(8, renderer.capabilities.getMaxAnisotropy());
 
   const concreteMaps = createConcreteMaps(anisotropy);
+  const chapiscoMaps = createChapiscoMaps(anisotropy);
+  const rebocoMaps = createRebocoMaps(anisotropy);
+  const screedMaps = createScreedMaps(anisotropy);
   const brickMaps = createClayBrickMaps(anisotropy);
   const mortarMaps = createMortarMaps(anisotropy);
   const woodMaps = createWoodMaps(anisotropy);
@@ -440,6 +586,49 @@ export function createMaterialLibrary(
     color: new THREE.Color('#5a5f63'),
     roughness: 0.24,
     metalness: 0.08,
+  });
+
+  const chapisco = new THREE.MeshStandardMaterial({
+    map: chapiscoMaps.map,
+    roughnessMap: chapiscoMaps.roughnessMap,
+    bumpMap: chapiscoMaps.bumpMap,
+    bumpScale: 0.058,
+    roughness: 0.98,
+    metalness: 0.0,
+  });
+
+  const reboco = new THREE.MeshStandardMaterial({
+    map: rebocoMaps.map,
+    bumpMap: rebocoMaps.bumpMap,
+    bumpScale: 0.008,
+    roughness: 0.78,
+    metalness: 0.0,
+  });
+
+  const rebocoDamaged = new THREE.MeshStandardMaterial({
+    map: rebocoMaps.damagedMap,
+    bumpMap: rebocoMaps.bumpMap,
+    bumpScale: 0.018,
+    color: new THREE.Color('#e2c8be'),
+    roughness: 0.84,
+    metalness: 0.0,
+  });
+
+  const screed = new THREE.MeshStandardMaterial({
+    map: screedMaps.map,
+    bumpMap: screedMaps.bumpMap,
+    bumpScale: 0.018,
+    roughness: 0.86,
+    metalness: 0.01,
+  });
+
+  const screedFresh = new THREE.MeshStandardMaterial({
+    map: screedMaps.map,
+    bumpMap: screedMaps.bumpMap,
+    bumpScale: 0.024,
+    color: new THREE.Color('#64686c'),
+    roughness: 0.34,
+    metalness: 0.05,
   });
 
   const brick = new THREE.MeshStandardMaterial({
@@ -565,6 +754,14 @@ export function createMaterialLibrary(
     concreteMaps.map,
     concreteMaps.roughnessMap,
     concreteMaps.bumpMap,
+    chapiscoMaps.map,
+    chapiscoMaps.roughnessMap,
+    chapiscoMaps.bumpMap,
+    rebocoMaps.map,
+    rebocoMaps.damagedMap,
+    rebocoMaps.bumpMap,
+    screedMaps.map,
+    screedMaps.bumpMap,
     brickMaps.map,
     brickMaps.roughnessMap,
     brickMaps.bumpMap,
@@ -589,6 +786,11 @@ export function createMaterialLibrary(
     concrete,
     concreteDark,
     concreteFresh,
+    chapisco,
+    reboco,
+    rebocoDamaged,
+    screed,
+    screedFresh,
     brick,
     mortar,
     wood,
@@ -608,6 +810,11 @@ export function createMaterialLibrary(
     concrete,
     concreteDark,
     concreteFresh,
+    chapisco,
+    reboco,
+    rebocoDamaged,
+    screed,
+    screedFresh,
     brick,
     mortar,
     wood,

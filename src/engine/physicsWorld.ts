@@ -28,6 +28,13 @@ export function getEffectivePieceMassKg(piece: PlacedPiece): number {
   const [W, H, D] = getPieceBaseDimensions(piece);
   let mass = item.massKg;
 
+  if (item.isScreed) {
+    if (piece.concrete?.filled && piece.concrete.pouredLiters > 0) {
+      return Math.round(piece.concrete.pouredLiters * 2.1);
+    }
+    return Math.round(W * D * 6);
+  }
+
   if (item.isFormwork) {
     const [defW, defH, defD] = item.dimensions;
     const defVol = Math.max(0.01, defW * defH * defD);
@@ -35,7 +42,6 @@ export function getEffectivePieceMassKg(piece: PlacedPiece): number {
     const woodMass = Math.round(item.massKg * Math.max(0.5, Math.cbrt(curVol / defVol)));
 
     if (piece.concrete?.filled && piece.concrete.pouredLiters > 0) {
-      // Concrete density ~2.4 kg per liter
       const fillRatio = piece.concrete.leaked ? 0.72 : 1.0;
       const concreteMass = piece.concrete.pouredLiters * 2.4 * fillRatio;
       const shutteringRemaining = piece.concrete.stripped ? 6 : woodMass;
@@ -96,6 +102,31 @@ export function computeFoundationLoadsKg(pieces: PlacedPiece[]): Map<string, num
   return foundationLoads;
 }
 
+function isStructuralConcreteElement(piece: PlacedPiece): boolean {
+  const t = piece.type;
+  if (
+    t === 'foundation_beam' ||
+    t === 'foundation_pad' ||
+    t === 'foundation_pile' ||
+    t === 'concrete_column' ||
+    t === 'concrete_lintel'
+  ) {
+    return true;
+  }
+  if (PIECE_CATALOG[t].isFormwork) {
+    const cState = piece.concrete;
+    const reqL = getFormworkConcreteLiters(t, piece.customDimensions);
+    return (
+      Boolean(cState?.filled) &&
+      !cState!.leaked &&
+      cState!.pouredLiters >= reqL * 0.85 &&
+      cState!.curePercent >= 60 &&
+      cState!.strengthMPa >= 15
+    );
+  }
+  return false;
+}
+
 interface SimPieceEntry {
   piece: PlacedPiece;
   group: THREE.Group;
@@ -114,6 +145,7 @@ interface DynamicBlockEntry {
   mesh: THREE.Mesh;
   body: RAPIER.RigidBody;
   life: number;
+  disposeGeo?: boolean;
 }
 
 interface ParticleBurst {
@@ -225,7 +257,6 @@ export class PhysicsSimController {
       if (item.isFoundation) {
         const stats = getFootprintTerrainStats(terrain, piece.position[0], piece.position[2], rw, rd);
         const minDepth = item.minDepthMeters ?? 0.25;
-        // Larger custom formwork foundations scale bearing capacity proportionally by area
         const defaultArea = item.dimensions[0] * item.dimensions[2];
         const actualArea = W * D;
         const areaRatio = defaultArea > 0 ? actualArea / defaultArea : 1;
@@ -251,6 +282,19 @@ export class PhysicsSimController {
 
         isFixed = depthOk && levelOk && bedOk && capacityOk && concreteOk;
         foundationSoilFriction = !depthOk ? 0.38 : !bedOk ? 0.46 : !capacityOk ? 0.42 : 0.78;
+      } else if (item.isScreed) {
+        const stats = getFootprintTerrainStats(terrain, piece.position[0], piece.position[2], rw, rd);
+        const cState = piece.concrete;
+        const reqL = getFormworkConcreteLiters('floor_screed', piece.customDimensions);
+        const screedOk =
+          Boolean(cState?.filled) &&
+          cState!.pouredLiters >= reqL * 0.85 &&
+          cState!.curePercent >= 60 &&
+          Boolean(piece.screedLeveled) &&
+          stats.preparedRatio >= 0.25 &&
+          stats.variance <= 0.2;
+        isFixed = screedOk;
+        foundationSoilFriction = stats.preparedRatio >= 0.25 ? 0.82 : 0.42;
       }
 
       const bodyDesc = isFixed
@@ -274,7 +318,7 @@ export class PhysicsSimController {
       const density = totalVol > 0 ? effectiveMass / totalVol : 1800;
 
       let friction = 0.84;
-      if (item.isFoundation) {
+      if (item.isFoundation || item.isScreed) {
         friction = foundationSoilFriction;
       } else if (item.isMasonry) {
         friction = unbondedBricks.has(piece.id) ? 0.34 : 0.92;
@@ -318,9 +362,16 @@ export class PhysicsSimController {
       const windArea =
         piece.type === 'roof_tiles' || piece.type === 'formwork_slab'
           ? W * D * 0.72
-          : Math.max(W, D) * H;
+          : item.isScreed
+            ? 0
+            : Math.max(W, D) * H;
 
       bodyById.set(piece.id, { body, pos: centerPos.clone(), quat: _quat.clone(), piece });
+
+      // If Reboco was applied directly on bare brick without Chapisco, detach the outer plaster plates and drop them physically!
+      if (piece.coating?.hasReboco && piece.coating.rebocoDetached) {
+        this.detachUnprimedReboco(visual.group, centerPos, _quat, W, H, D);
+      }
 
       const simEntry: SimPieceEntry = {
         piece,
@@ -393,7 +444,14 @@ export class PhysicsSimController {
       for (const lower of pieces) {
         if (lower.id === piece.id) continue;
         const lCat = PIECE_CATALOG[lower.type];
-        if (!lCat.isMasonry && !lCat.isFoundation && lower.type !== 'concrete_lintel') continue;
+        if (
+          !lCat.isMasonry &&
+          !lCat.isFoundation &&
+          lower.type !== 'concrete_lintel' &&
+          lower.type !== 'floor_screed'
+        ) {
+          continue;
+        }
         if (lCat.isMasonry && unbondedBricks.has(lower.id)) continue;
 
         const lBox = boxes.get(lower.id)!;
@@ -407,29 +465,101 @@ export class PhysicsSimController {
       }
     }
 
-    // Concrete Formwork Structural Bonding (requires full pour, no leaks, cured >= 60%, MPa >= 15)
-    for (const piece of pieces) {
-      const cat = PIECE_CATALOG[piece.type];
-      if (!cat.isFormwork) continue;
-      const cState = piece.concrete;
-      const reqL = getFormworkConcreteLiters(piece.type, piece.customDimensions);
-      if (!cState?.filled || cState.leaked || cState.pouredLiters < reqL * 0.85) continue;
-      if (cState.curePercent < 60 || cState.strengthMPa < 15) continue;
+    // Structural Concrete & Foundation Continuity (both vertical stacking and side-to-side node junctions!)
+    for (let i = 0; i < pieces.length; i++) {
+      const a = pieces[i];
+      if (!isStructuralConcreteElement(a)) continue;
+      const aBox = boxes.get(a.id)!;
+      const aStrength = PIECE_CATALOG[a.type].isFormwork ? a.concrete?.strengthMPa ?? 24 : 28;
 
-      const breakThreshold = 3.5 + (cState.strengthMPa / 30) * 4.5;
-      const uBox = boxes.get(piece.id)!;
-      for (const other of pieces) {
-        if (other.id === piece.id) continue;
-        const oBox = boxes.get(other.id)!;
-        const closeY =
-          Math.abs(oBox.maxY - uBox.minY) <= 0.06 || Math.abs(uBox.maxY - oBox.minY) <= 0.06;
-        if (!closeY) continue;
-        const ox = Math.min(uBox.maxX, oBox.maxX) - Math.max(uBox.minX, oBox.minX);
-        const oz = Math.min(uBox.maxZ, oBox.maxZ) - Math.max(uBox.minZ, oBox.minZ);
-        if (ox > 0.08 && oz > 0.08) {
-          attachFixedJoint(piece.id, other.id, breakThreshold, createdPairs);
+      for (let j = i + 1; j < pieces.length; j++) {
+        const b = pieces[j];
+        if (!isStructuralConcreteElement(b)) continue;
+        const bBox = boxes.get(b.id)!;
+        const bStrength = PIECE_CATALOG[b.type].isFormwork ? b.concrete?.strengthMPa ?? 24 : 28;
+
+        const gapX = Math.max(aBox.minX - bBox.maxX, bBox.minX - aBox.maxX);
+        const gapY = Math.max(aBox.minY - bBox.maxY, bBox.minY - aBox.maxY);
+        const gapZ = Math.max(aBox.minZ - bBox.maxZ, bBox.minZ - aBox.maxZ);
+
+        // Connected vertically OR side-by-side at beam/column nodes (max gap <= 0.06 m, positive overlap on other two axes)
+        const verticalTouch =
+          Math.abs(gapY) <= 0.065 && -gapX > 0.06 && -gapZ > 0.06;
+        const sideTouchX =
+          Math.abs(gapX) <= 0.065 && -gapY > 0.06 && -gapZ > 0.06;
+        const sideTouchZ =
+          Math.abs(gapZ) <= 0.065 && -gapY > 0.06 && -gapX > 0.06;
+
+        if (verticalTouch || sideTouchX || sideTouchZ) {
+          const minStrength = Math.min(aStrength, bStrength);
+          const breakThreshold = 4.2 + (minStrength / 30) * 5.0;
+          attachFixedJoint(a.id, b.id, breakThreshold, createdPairs);
         }
       }
+    }
+  }
+
+  private detachUnprimedReboco(
+    group: THREE.Group,
+    centerPos: THREE.Vector3,
+    quat: THREE.Quaternion,
+    W: number,
+    H: number,
+    D: number,
+  ) {
+    // Hide the attached reboco overlay meshes on the wall piece
+    const hiddenOffsets: THREE.Vector3[] = [];
+    group.traverse((child) => {
+      if (child instanceof THREE.Mesh && child.userData.isRebocoMesh) {
+        child.visible = false;
+        hiddenOffsets.push(child.position.clone());
+      }
+    });
+
+    if (hiddenOffsets.length === 0) return;
+
+    const slabW = Math.max(0.16, W * 0.92);
+    const slabH = Math.max(0.14, H * 0.88);
+    const slabT = 0.016;
+    const offsets = hiddenOffsets.slice(0, 2);
+
+    for (const localOff of offsets) {
+      const worldOff = localOff.clone().applyQuaternion(quat);
+      const pushDir = localOff.z >= 0 ? 1 : -1;
+      const worldPos = centerPos.clone().add(worldOff);
+
+      const bodyDesc = RAPIER.RigidBodyDesc.dynamic()
+        .setTranslation(worldPos.x, worldPos.y, worldPos.z)
+        .setRotation({ x: quat.x, y: quat.y, z: quat.z, w: quat.w })
+        .setLinvel(
+          (Math.random() - 0.5) * 0.35,
+          -0.25,
+          pushDir * 0.65 * Math.cos(0),
+        );
+
+      const body = this.world.createRigidBody(bodyDesc);
+      const col = RAPIER.ColliderDesc.cuboid(slabW / 2, slabH / 2, slabT / 2)
+        .setDensity(1750)
+        .setFriction(0.55)
+        .setRestitution(0.05);
+      this.world.createCollider(col, body);
+
+      // Push outward along wall normal in world space
+      const worldNormal = new THREE.Vector3(0, 0, pushDir).applyQuaternion(quat);
+      body.applyImpulse(
+        { x: worldNormal.x * 1.4, y: 0.2, z: worldNormal.z * 1.4 },
+        true,
+      );
+
+      const slabGeo = new THREE.BoxGeometry(slabW, slabH, slabT);
+      const mesh = new THREE.Mesh(slabGeo, this.mats.rebocoDamaged);
+      mesh.position.copy(worldPos);
+      mesh.quaternion.copy(quat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      this.scene.add(mesh);
+
+      this.projectiles.push({ mesh, body, life: 30, disposeGeo: true });
     }
   }
 
@@ -526,7 +656,7 @@ export class PhysicsSimController {
         const dirX = 0.92;
         const dirZ = 0.39;
         for (const entry of this.entries) {
-          if (entry.body.isFixed()) continue;
+          if (entry.body.isFixed() || entry.windArea <= 0) continue;
           entry.body.wakeUp();
           const areaFactor = entry.windArea / 1.5;
           const f = baseWindN * gust * areaFactor;
@@ -622,6 +752,7 @@ export class PhysicsSimController {
       p.mesh.quaternion.set(pr.x, pr.y, pr.z, pr.w);
       if (p.life <= 0 || pt.y < -12) {
         this.scene.remove(p.mesh);
+        if (p.disposeGeo) p.mesh.geometry.dispose();
         this.world.removeRigidBody(p.body);
         this.projectiles.splice(i, 1);
       }
@@ -657,6 +788,7 @@ export class PhysicsSimController {
   public dispose() {
     for (const p of this.projectiles) {
       this.scene.remove(p.mesh);
+      if (p.disposeGeo) p.mesh.geometry.dispose();
     }
     this.projectiles = [];
     for (const b of this.bursts) {

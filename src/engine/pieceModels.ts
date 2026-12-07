@@ -75,10 +75,61 @@ export function renderNailsOnGroup(
   shankGeo.dispose();
 }
 
+function renderWallCoating(
+  group: THREE.Group,
+  type: PlacedPiece['type'],
+  W: number,
+  H: number,
+  D: number,
+  coating: PlacedPiece['coating'],
+  mats: MaterialLibrary,
+) {
+  if (!coating || (!coating.hasChapisco && !coating.hasReboco)) return;
+  const isColumn = type === 'concrete_column' || type === 'formwork_column';
+  const chapT = 0.008;
+  const rebT = 0.014;
+  const detachedGap = coating.rebocoDetached ? 0.008 : 0;
+
+  if (coating.hasChapisco) {
+    const zOff = D / 2 + chapT / 2;
+    addBox(group, W - 0.006, H - 0.006, chapT, 0, 0, zOff, mats.chapisco);
+    addBox(group, W - 0.006, H - 0.006, chapT, 0, 0, -zOff, mats.chapisco);
+    if (isColumn) {
+      const xOff = W / 2 + chapT / 2;
+      addBox(group, chapT, H - 0.006, D - 0.006, xOff, 0, 0, mats.chapisco);
+      addBox(group, chapT, H - 0.006, D - 0.006, -xOff, 0, 0, mats.chapisco);
+    }
+  }
+
+  if (coating.hasReboco) {
+    const mat = coating.rebocoDetached ? mats.rebocoDamaged : mats.reboco;
+    const baseDepth = coating.hasChapisco ? chapT : 0;
+    const zOff = D / 2 + baseDepth + rebT / 2 + detachedGap;
+    const front = addBox(group, W - 0.004, H - 0.004, rebT, 0, 0, zOff, mat);
+    front.userData.isRebocoMesh = true;
+    const back = addBox(group, W - 0.004, H - 0.004, rebT, 0, 0, -zOff, mat);
+    back.userData.isRebocoMesh = true;
+    if (isColumn) {
+      const xOff = W / 2 + baseDepth + rebT / 2 + detachedGap;
+      const right = addBox(group, rebT, H - 0.004, D - 0.004, xOff, 0, 0, mat);
+      right.userData.isRebocoMesh = true;
+      const left = addBox(group, rebT, H - 0.004, D - 0.004, -xOff, 0, 0, mat);
+      left.userData.isRebocoMesh = true;
+    }
+  }
+}
+
 export function buildPieceGroup(
   piece: Pick<
     PlacedPiece,
-    'type' | 'customDimensions' | 'nailLocalPositions' | 'braced' | 'braceCount' | 'concrete'
+    | 'type'
+    | 'customDimensions'
+    | 'nailLocalPositions'
+    | 'braced'
+    | 'braceCount'
+    | 'concrete'
+    | 'coating'
+    | 'screedLeveled'
   >,
   mats: MaterialLibrary,
 ): { group: THREE.Group; glassMeshes: THREE.Mesh[] } {
@@ -372,6 +423,38 @@ export function buildPieceGroup(
     group.add(rafter);
   } else if (type === 'wood_lath') {
     addBox(group, W, H, D, 0, 0, 0, mats.wood);
+  } else if (type === 'floor_screed') {
+    const cState = piece.concrete;
+    const borderT = 0.032;
+    // Sub-base leveled grit layer + wooden/steel perimeter containment & guide screeds (mestras)
+    addBox(group, W, 0.012, D, 0, -H / 2 + 0.006, 0, mats.concreteDark);
+    addBox(group, W, H, borderT, 0, 0, D / 2 - borderT / 2, mats.formworkWood);
+    addBox(group, W, H, borderT, 0, 0, -D / 2 + borderT / 2, mats.formworkWood);
+    addBox(group, borderT, H, D - borderT * 2, -W / 2 + borderT / 2, 0, 0, mats.formworkWood);
+    addBox(group, borderT, H, D - borderT * 2, W / 2 - borderT / 2, 0, 0, mats.formworkWood);
+
+    // Intermediate guide screeds (mestras metálicas) visible before final leveling
+    if (!piece.screedLeveled) {
+      addBox(group, 0.028, H * 0.85, D - borderT * 2, -W * 0.18, 0, 0, mats.steel);
+      addBox(group, 0.028, H * 0.85, D - borderT * 2, W * 0.18, 0, 0, mats.steel);
+    }
+
+    if (cState?.filled && cState.pouredLiters > 0) {
+      const ratio = Math.min(1, cState.pouredLiters / Math.max(1, cState.requiredLiters));
+      const fillH = Math.max(0.014, (H - 0.012) * ratio);
+      const isLeveledAndCured = Boolean(piece.screedLeveled) && cState.curePercent >= 55;
+      const screedMat = isLeveledAndCured ? mats.screed : mats.screedFresh;
+      addBox(
+        group,
+        W - borderT * 2,
+        fillH,
+        D - borderT * 2,
+        0,
+        -H / 2 + 0.012 + fillH / 2,
+        0,
+        screedMat,
+      );
+    }
   } else if (type === 'roof_tiles') {
     const angle = PIECE_CATALOG.roof_tiles.slopeAngleRad ?? 0.314;
     const len = D / Math.cos(angle) + 0.12;
@@ -383,6 +466,10 @@ export function buildPieceGroup(
 
     const eaveY = -(D / 2) * Math.tan(angle) - 0.02;
     addBox(group, W, 0.06, 0.04, 0, eaveY, D / 2 + 0.04, mats.woodDark);
+  }
+
+  if (piece.coating && PIECE_CATALOG[type].canCoat) {
+    renderWallCoating(group, type, W, H, D, piece.coating, mats);
   }
 
   if (piece.nailLocalPositions && piece.nailLocalPositions.length > 0) {

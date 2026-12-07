@@ -13,6 +13,7 @@ import {
 } from '../data/catalog';
 import { getFootprintTerrainStats, getTerrainHeightAt } from '../data/sampleProject';
 import { audioSynth } from '../engine/audioSynth';
+import { buildGabaritoGroup, disposeGabaritoGroup } from '../engine/gabaritoRenderer';
 import {
   ensureRapierInit,
   getEffectivePieceMassKg,
@@ -34,6 +35,7 @@ import {
 import {
   ActiveTool,
   AppMode,
+  BlueprintPlan,
   FormworkPieceType,
   MeasurementRecord,
   PieceType,
@@ -47,6 +49,8 @@ import {
 interface ConstructionViewportProps {
   terrain: TerrainState;
   pieces: PlacedPiece[];
+  blueprint: BlueprintPlan | null;
+  gabaritoVisible: boolean;
   mode: AppMode;
   activeTool: ActiveTool;
   selectedType: PieceType;
@@ -56,6 +60,7 @@ interface ConstructionViewportProps {
   windLevel: WindLevel;
   isMixing: boolean;
   formworkSizes: Record<FormworkPieceType, [number, number, number]>;
+  screedSize: [number, number, number];
   selectedFormworkId: string | null;
   measurements: MeasurementRecord[];
   onTerrainChange: (nextTerrain: TerrainState) => void;
@@ -69,6 +74,9 @@ interface ConstructionViewportProps {
   onBraceFormwork: (id: string) => void;
   onPourConcrete: (id: string) => void;
   onStripFormwork: (id: string) => void;
+  onApplyChapisco: (id: string) => void;
+  onApplyReboco: (id: string) => void;
+  onLevelScreed: (id: string) => void;
   onAddMeasurement: (record: MeasurementRecord) => void;
   onSelectFormwork: (id: string | null) => void;
   onMetricsChange: (metrics: ProjectMetrics) => void;
@@ -93,6 +101,7 @@ function computeBuildMetrics(
   let totalCostBrl = 0;
   let unnailedWoodCount = 0;
   let uncuredConcreteCount = 0;
+  let detachedRebocoCount = 0;
 
   for (const pc of pieces) {
     const it = PIECE_CATALOG[pc.type];
@@ -101,8 +110,11 @@ function computeBuildMetrics(
     if (it.isWood && (!pc.nailedToIds || pc.nailedToIds.length === 0)) {
       unnailedWoodCount++;
     }
-    if (it.isFormwork && pc.concrete?.filled && pc.concrete.curePercent < 65) {
+    if ((it.isFormwork || it.isScreed) && pc.concrete?.filled && pc.concrete.curePercent < 65) {
       uncuredConcreteCount++;
+    }
+    if (pc.coating?.hasReboco && pc.coating?.rebocoDetached) {
+      detachedRebocoCount++;
     }
   }
 
@@ -115,6 +127,7 @@ function computeBuildMetrics(
     unnailedWoodCount,
     unbondedBrickCount,
     uncuredConcreteCount,
+    detachedRebocoCount,
     unstableCount,
     brokenGlassCount,
   };
@@ -164,6 +177,8 @@ function createDistanceLabelSprite(
 export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
   terrain,
   pieces,
+  blueprint,
+  gabaritoVisible,
   mode,
   activeTool,
   selectedType,
@@ -173,6 +188,7 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
   windLevel,
   isMixing,
   formworkSizes,
+  screedSize,
   selectedFormworkId,
   measurements,
   onTerrainChange,
@@ -182,6 +198,9 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
   onBraceFormwork,
   onPourConcrete,
   onStripFormwork,
+  onApplyChapisco,
+  onApplyReboco,
+  onLevelScreed,
   onAddMeasurement,
   onMetricsChange,
   onGhostHintChange,
@@ -191,6 +210,8 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
   const propsRef = useRef({
     terrain,
     pieces,
+    blueprint,
+    gabaritoVisible,
     mode,
     activeTool,
     selectedType,
@@ -200,6 +221,7 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
     windLevel,
     isMixing,
     formworkSizes,
+    screedSize,
     selectedFormworkId,
     measurements,
     onTerrainChange,
@@ -209,6 +231,9 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
     onBraceFormwork,
     onPourConcrete,
     onStripFormwork,
+    onApplyChapisco,
+    onApplyReboco,
+    onLevelScreed,
     onAddMeasurement,
     onMetricsChange,
     onGhostHintChange,
@@ -216,6 +241,8 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
   propsRef.current = {
     terrain,
     pieces,
+    blueprint,
+    gabaritoVisible,
     mode,
     activeTool,
     selectedType,
@@ -225,6 +252,7 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
     windLevel,
     isMixing,
     formworkSizes,
+    screedSize,
     selectedFormworkId,
     measurements,
     onTerrainChange,
@@ -234,6 +262,9 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
     onBraceFormwork,
     onPourConcrete,
     onStripFormwork,
+    onApplyChapisco,
+    onApplyReboco,
+    onLevelScreed,
     onAddMeasurement,
     onMetricsChange,
     onGhostHintChange,
@@ -246,6 +277,7 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
     terrainMeshObj: ExcavatableTerrainMesh;
     mixerDrumGroup: THREE.Group;
     pieceMeshes: Map<string, { group: THREE.Group; glassMeshes: THREE.Mesh[]; piece: PlacedPiece }>;
+    gabaritoGroup: THREE.Group | null;
     ghostGroup: THREE.Group | null;
     ghostValid: boolean;
     ghostPos: [number, number, number];
@@ -266,6 +298,7 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
     rebuildPieces: (list: PlacedPiece[]) => void;
     rebuildGhost: () => void;
     rebuildMeasurements: (list: MeasurementRecord[]) => void;
+    rebuildGabarito: (bp: BlueprintPlan | null, visible: boolean, tState: TerrainState) => void;
   } | null>(null);
 
   useEffect(() => {
@@ -522,7 +555,9 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
       const key = p.selectedType;
       const customDims = PIECE_CATALOG[key].isFormwork
         ? p.formworkSizes[key as FormworkPieceType]
-        : undefined;
+        : key === 'floor_screed'
+          ? p.screedSize
+          : undefined;
       const configKey = `${key}:${customDims ? customDims.join(',') : ''}`;
       if (eng.ghostConfigKey === configKey && eng.ghostGroup) return;
 
@@ -546,6 +581,24 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
       scene.add(group);
       eng.ghostGroup = group;
       eng.ghostConfigKey = configKey;
+    };
+
+    const rebuildGabarito = (
+      bp: BlueprintPlan | null,
+      visible: boolean,
+      tState: TerrainState,
+    ) => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      if (eng.gabaritoGroup) {
+        scene.remove(eng.gabaritoGroup);
+        disposeGabaritoGroup(eng.gabaritoGroup);
+        eng.gabaritoGroup = null;
+      }
+      if (!visible || !bp) return;
+      const gGroup = buildGabaritoGroup(bp, tState, mats);
+      scene.add(gGroup);
+      eng.gabaritoGroup = gGroup;
     };
 
     const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
@@ -593,6 +646,7 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
       terrainMeshObj: siteEnv.terrainMeshObj,
       mixerDrumGroup: siteEnv.mixerDrumGroup,
       pieceMeshes,
+      gabaritoGroup: null,
       ghostGroup: null,
       ghostValid: false,
       ghostPos: [0, 0, 0],
@@ -613,11 +667,13 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
       rebuildPieces,
       rebuildGhost,
       rebuildMeasurements,
+      rebuildGabarito,
     };
 
     rebuildPieces(propsRef.current.pieces);
     rebuildGhost();
     rebuildMeasurements(propsRef.current.measurements);
+    rebuildGabarito(propsRef.current.blueprint, propsRef.current.gabaritoVisible, propsRef.current.terrain);
 
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
@@ -809,7 +865,10 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
         p.activeTool === 'demolish' ||
         p.activeTool === 'nail' ||
         p.activeTool === 'pour_concrete' ||
-        p.activeTool === 'strip_formwork'
+        p.activeTool === 'strip_formwork' ||
+        p.activeTool === 'apply_chapisco' ||
+        p.activeTool === 'apply_reboco' ||
+        p.activeTool === 'level_screed'
       ) {
         if (eng.ghostGroup) eng.ghostGroup.visible = false;
         const hits = raycaster.intersectObjects(pieceGroups, true);
@@ -825,17 +884,37 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
               p.onGhostHintChange('Martelo: aponte para uma madeira ou caixaria/fôrma para fixar');
               return;
             }
+            if (p.activeTool === 'pour_concrete' && !item.isFormwork && !item.isScreed) {
+              eng.hoveredPieceId = null;
+              eng.highlightBox.visible = false;
+              p.onGhostHintChange(
+                'Concretagem: aponte para uma Caixaria (Fundação, Pilar, Viga, Laje) ou Contrapiso',
+              );
+              return;
+            }
+            if (p.activeTool === 'strip_formwork' && !item.isFormwork) {
+              eng.hoveredPieceId = null;
+              eng.highlightBox.visible = false;
+              p.onGhostHintChange('Desformar: aponte para uma Caixaria já concretada');
+              return;
+            }
             if (
-              (p.activeTool === 'pour_concrete' || p.activeTool === 'strip_formwork') &&
-              !item.isFormwork
+              (p.activeTool === 'apply_chapisco' || p.activeTool === 'apply_reboco') &&
+              (!item.canCoat || (item.isFormwork && !entry.piece.concrete?.stripped))
             ) {
               eng.hoveredPieceId = null;
               eng.highlightBox.visible = false;
               p.onGhostHintChange(
-                p.activeTool === 'pour_concrete'
-                  ? 'Concretagem: aponte para uma Caixaria (Fundação, Pilar, Viga ou Laje)'
-                  : 'Desformar: aponte para uma Caixaria já concretada',
+                item.isFormwork
+                  ? 'Revestimento: retire a caixaria (Desformar) antes de chapiscar/rebocar'
+                  : 'Revestimento: aponte para uma alvenaria, pilar ou viga de concreto',
               );
+              return;
+            }
+            if (p.activeTool === 'level_screed' && !item.isScreed) {
+              eng.hoveredPieceId = null;
+              eng.highlightBox.visible = false;
+              p.onGhostHintChange('Nivelamento: aponte para uma placa de Contrapiso preenchida');
               return;
             }
 
@@ -850,9 +929,13 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
                 ? 0xf87171
                 : p.activeTool === 'pour_concrete'
                   ? 0x38bdf8
-                  : p.activeTool === 'strip_formwork'
+                  : p.activeTool === 'strip_formwork' || p.activeTool === 'level_screed'
                     ? 0x10b981
-                    : 0xf59e0b;
+                    : p.activeTool === 'apply_reboco' && !entry.piece.coating?.hasChapisco
+                      ? 0xf43f5e
+                      : p.activeTool === 'apply_reboco'
+                        ? 0x34d399
+                        : 0xf59e0b;
             (eng.highlightBox.material as THREE.LineBasicMaterial).color.setHex(hlColor);
             eng.highlightBox.scale.set(rw + 0.06, rh + 0.06, rd + 0.06);
             eng.highlightBox.position.set(
@@ -894,13 +977,15 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
                 p.onGhostHintChange(
                   `${item.shortLabel} preenchida (${poured}/${reqL} L · Cura ${Math.round(cState.curePercent)}% · ${cState.strengthMPa} MPa)`,
                 );
-              } else if (!entry.piece.braced) {
+              } else if (item.isFormwork && !entry.piece.braced) {
                 p.onGhostHintChange(
                   `Atenção: ${item.shortLabel} com travamento insuficiente! Lançar agora causará estufamento e vazamento!`,
                 );
               } else {
                 p.onGhostHintChange(
-                  `Clique para lançar concreto (${poured}/${reqL} L necessários)`,
+                  item.isScreed
+                    ? `Contrapiso: clique para lançar argamassa da betoneira (${poured}/${reqL} L necessários)`
+                    : `Clique para lançar concreto (${poured}/${reqL} L necessários)`,
                 );
               }
             } else if (p.activeTool === 'strip_formwork') {
@@ -918,6 +1003,45 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
                   `Clique para retirar a caixaria (cura ${Math.round(cState.curePercent)}% · ${cState.strengthMPa} MPa)`,
                 );
               }
+            } else if (p.activeTool === 'apply_chapisco') {
+              if (entry.piece.coating?.hasChapisco) {
+                p.onGhostHintChange(
+                  `${item.shortLabel}: chapisco já aplicado — pronto para receber Reboco!`,
+                );
+              } else {
+                p.onGhostHintChange(
+                  `Etapa 1 — Clique para chapiscar ${item.shortLabel} (cria aderência áspera para o reboco)`,
+                );
+              }
+            } else if (p.activeTool === 'apply_reboco') {
+              if (entry.piece.coating?.hasReboco) {
+                p.onGhostHintChange(
+                  entry.piece.coating.rebocoDetached
+                    ? `Atenção: reboco sem chapisco fissurado (desplacará na simulação física)`
+                    : `${item.shortLabel}: reboco liso finalizado sobre chapisco`,
+                );
+              } else if (!entry.piece.coating?.hasChapisco) {
+                p.onGhostHintChange(
+                  `Atenção: ${item.shortLabel} SEM CHAPISCO! Aplicar reboco direto causará desplacamento na física!`,
+                );
+              } else {
+                p.onGhostHintChange(
+                  `Etapa 2 — Clique para aplicar Reboco liso sobre chapisco em ${item.shortLabel}`,
+                );
+              }
+            } else if (p.activeTool === 'level_screed') {
+              const cState = entry.piece.concrete;
+              if (!cState?.filled) {
+                p.onGhostHintChange('Contrapiso vazio — lance argamassa da betoneira antes de sarrafear');
+              } else if (entry.piece.screedLeveled) {
+                p.onGhostHintChange(
+                  `Contrapiso sarrafeado e nivelado (cura ${Math.round(cState.curePercent)}%)`,
+                );
+              } else {
+                p.onGhostHintChange(
+                  'Clique para sarrafear, nivelar pelas mestras e dar acabamento no Contrapiso',
+                );
+              }
             } else {
               p.onGhostHintChange(`Clique para remover: ${item.label}`);
             }
@@ -930,10 +1054,16 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
           p.activeTool === 'nail'
             ? 'Martelo: clique sobre uma madeira para pregar ou sobre caixaria para travar'
             : p.activeTool === 'pour_concrete'
-              ? 'Concretagem: clique sobre uma caixaria para lançar concreto da betoneira'
+              ? 'Concretagem: clique sobre uma caixaria ou contrapiso para lançar mistura da betoneira'
               : p.activeTool === 'strip_formwork'
                 ? 'Desformar: clique em uma caixaria concretada com cura >= 65%'
-                : 'Modo Demolição: clique em uma peça para remover',
+                : p.activeTool === 'apply_chapisco'
+                  ? 'Chapisco (Etapa 1): clique em paredes/pilares para aplicar argamassa áspera de aderência'
+                  : p.activeTool === 'apply_reboco'
+                    ? 'Reboco (Etapa 2): clique em paredes/pilares já chapiscados para rebocar'
+                    : p.activeTool === 'level_screed'
+                      ? 'Sarrafear Contrapiso: clique sobre a placa preenchida para nivelar'
+                      : 'Modo Demolição: clique em uma peça para remover',
         );
         return;
       }
@@ -961,7 +1091,9 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
       const hitPiece = hitPieceId ? eng.pieceMeshes.get(hitPieceId)?.piece ?? null : null;
       const customDims = PIECE_CATALOG[p.selectedType].isFormwork
         ? p.formworkSizes[p.selectedType as FormworkPieceType]
-        : undefined;
+        : p.selectedType === 'floor_screed'
+          ? p.screedSize
+          : undefined;
 
       const snap = computeSmartSnap(
         p.selectedType,
@@ -973,6 +1105,7 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
         p.terrain,
         p.smartSnap,
         customDims,
+        p.gabaritoVisible ? p.blueprint : null,
       );
 
       eng.ghostPos = snap.position;
@@ -1143,6 +1276,30 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
           return;
         }
 
+        if (p.activeTool === 'apply_chapisco') {
+          if (eng.hoveredPieceId) {
+            audioSynth.playPrepareBed();
+            p.onApplyChapisco(eng.hoveredPieceId);
+          }
+          return;
+        }
+
+        if (p.activeTool === 'apply_reboco') {
+          if (eng.hoveredPieceId) {
+            audioSynth.playPlaceBrick();
+            p.onApplyReboco(eng.hoveredPieceId);
+          }
+          return;
+        }
+
+        if (p.activeTool === 'level_screed') {
+          if (eng.hoveredPieceId) {
+            audioSynth.playPlaceHeavy();
+            p.onLevelScreed(eng.hoveredPieceId);
+          }
+          return;
+        }
+
         if (p.activeTool === 'nail') {
           setNDC(e.clientX, e.clientY);
           const pieceGroups = Array.from(eng.pieceMeshes.values()).map((entry) => entry.group);
@@ -1186,8 +1343,10 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
         if (p.activeTool === 'place' && eng.ghostValid) {
           const item = PIECE_CATALOG[p.selectedType];
           const customDims = item.isFormwork
-            ? [...p.formworkSizes[p.selectedType as FormworkPieceType]] as [number, number, number]
-            : undefined;
+            ? ([...p.formworkSizes[p.selectedType as FormworkPieceType]] as [number, number, number])
+            : item.isScreed
+              ? ([...p.screedSize] as [number, number, number])
+              : undefined;
           const newPiece: PlacedPiece = {
             id: `p_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
             type: p.selectedType,
@@ -1202,6 +1361,20 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
                     filled: false,
                     pouredLiters: 0,
                     requiredLiters: getFormworkConcreteLiters(p.selectedType, customDims),
+                    curePercent: 0,
+                    strengthMPa: 0,
+                    leaked: false,
+                    stripped: false,
+                  },
+                }
+              : {}),
+            ...(item.isScreed
+              ? {
+                  screedLeveled: false,
+                  concrete: {
+                    filled: false,
+                    pouredLiters: 0,
+                    requiredLiters: getFormworkConcreteLiters('floor_screed', customDims),
                     curePercent: 0,
                     strengthMPa: 0,
                     leaked: false,
@@ -1403,6 +1576,7 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
 
       if (engineRef.current?.simController) engineRef.current.simController.dispose();
       if (engineRef.current?.ghostGroup) disposeGroup(engineRef.current.ghostGroup);
+      if (engineRef.current?.gabaritoGroup) disposeGabaritoGroup(engineRef.current.gabaritoGroup);
       for (const entry of pieceMeshes.values()) disposeGroup(entry.group);
       disposeGroup(measureSavedGroup);
       for (const b of localBursts) {
@@ -1440,6 +1614,12 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
     if (!eng) return;
     eng.terrainMeshObj.updateFromState(terrain);
   }, [terrain]);
+
+  useEffect(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    eng.rebuildGabarito(blueprint, gabaritoVisible, terrain);
+  }, [blueprint, gabaritoVisible, terrain]);
 
   useEffect(() => {
     const eng = engineRef.current;
@@ -1504,7 +1684,7 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
       eng.measureCursorPin.visible = false;
       eng.measurePreviewLine.visible = false;
     }
-  }, [selectedType, formworkSizes, mode, activeTool]);
+  }, [selectedType, formworkSizes, screedSize, mode, activeTool]);
 
   useEffect(() => {
     const eng = engineRef.current;
@@ -1561,6 +1741,9 @@ export const ConstructionViewport: React.FC<ConstructionViewportProps> = ({
             activeTool === 'backfill' ||
             activeTool === 'pour_concrete' ||
             activeTool === 'strip_formwork' ||
+            activeTool === 'apply_chapisco' ||
+            activeTool === 'apply_reboco' ||
+            activeTool === 'level_screed' ||
             activeTool === 'measure'
           ? 'cursor-crosshair'
           : 'cursor-grab active:cursor-grabbing';

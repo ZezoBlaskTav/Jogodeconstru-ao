@@ -4,11 +4,14 @@ import { EngineeringHUD } from './components/EngineeringHUD';
 import {
   computeCostBreakdown,
   createDefaultPricingConfig,
+  createStarterBlueprint,
   DEFAULT_FORMWORK_SIZES,
+  DEFAULT_SCREED_SIZE,
   evaluateConcreteMix,
   getFormworkConcreteLiters,
   getRequiredBracesCount,
   PIECE_CATALOG,
+  SCREED_LIMITS,
   STAGE_PIECES,
 } from './data/catalog';
 import { createFlatTerrain, createStarterSiteProject } from './data/sampleProject';
@@ -16,6 +19,7 @@ import { audioSynth } from './engine/audioSynth';
 import {
   ActiveTool,
   AppMode,
+  BlueprintPlan,
   ConcreteMixRecipe,
   ConstructionStage,
   FormworkPieceType,
@@ -31,6 +35,35 @@ import {
   TerrainState,
   WindLevel,
 } from './types/construction';
+
+const BLUEPRINT_STORAGE_KEY = 'archistruct_blueprint_v1';
+
+function loadSavedBlueprint(): BlueprintPlan {
+  try {
+    const raw = localStorage.getItem(BLUEPRINT_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<BlueprintPlan>;
+      if (
+        parsed &&
+        Array.isArray(parsed.pillars) &&
+        Array.isArray(parsed.beams) &&
+        Array.isArray(parsed.walls) &&
+        Array.isArray(parsed.screedZones)
+      ) {
+        return {
+          name: typeof parsed.name === 'string' ? parsed.name : 'Planta Salva',
+          pillars: parsed.pillars,
+          beams: parsed.beams,
+          walls: parsed.walls,
+          screedZones: parsed.screedZones,
+        };
+      }
+    }
+  } catch {
+    // Fallback to starter blueprint
+  }
+  return createStarterBlueprint();
+}
 
 export default function App() {
   const [starter] = useState(() => createStarterSiteProject());
@@ -77,7 +110,13 @@ export default function App() {
     formwork_beam: [...DEFAULT_FORMWORK_SIZES.formwork_beam],
     formwork_slab: [...DEFAULT_FORMWORK_SIZES.formwork_slab],
   }));
+  const [screedSize, setScreedSize] = useState<[number, number, number]>(() => [
+    ...DEFAULT_SCREED_SIZE,
+  ]);
   const [selectedFormworkId, setSelectedFormworkId] = useState<string | null>(null);
+
+  const [blueprint, setBlueprint] = useState<BlueprintPlan>(() => loadSavedBlueprint());
+  const [gabaritoVisible, setGabaritoVisible] = useState<boolean>(true);
 
   const [measurements, setMeasurements] = useState<MeasurementRecord[]>([]);
 
@@ -88,6 +127,7 @@ export default function App() {
     unnailedWoodCount: 0,
     unbondedBrickCount: 0,
     uncuredConcreteCount: 0,
+    detachedRebocoCount: 0,
     unstableCount: 0,
     brokenGlassCount: 0,
   });
@@ -280,19 +320,25 @@ export default function App() {
   const handlePourConcrete = useCallback(
     (id: string) => {
       const target = pieces.find((p) => p.id === id);
-      if (!target || !PIECE_CATALOG[target.type].isFormwork) return;
+      if (!target) return;
+      const cat = PIECE_CATALOG[target.type];
+      if (!cat.isFormwork && !cat.isScreed) return;
 
       const reqL = getFormworkConcreteLiters(target.type, target.customDimensions);
       const alreadyPoured = target.concrete?.pouredLiters ?? 0;
       const neededL = Math.max(0, reqL - alreadyPoured);
 
       if (neededL <= 0) {
-        showBanner('Esta caixaria já está 100% preenchida com concreto!');
+        showBanner(
+          cat.isScreed
+            ? 'Este contrapiso já está preenchido — use "Sarrafear / Nivelar"!'
+            : 'Esta caixaria já está 100% preenchida com concreto!',
+        );
         return;
       }
 
       if (readyConcreteLiters <= 0) {
-        showBanner('Betoneira sem concreto pronto! Clique em "Misturar" para produzir mais litros.');
+        showBanner('Betoneira sem mistura pronta! Clique em "Misturar" para produzir mais litros.');
         return;
       }
 
@@ -303,7 +349,7 @@ export default function App() {
 
       const reqBraces = getRequiredBracesCount(target.type, target.customDimensions);
       const appliedBraces = target.braceCount ?? (target.braced ? reqBraces : 0);
-      const leaked = appliedBraces < reqBraces;
+      const leaked = cat.isFormwork ? appliedBraces < reqBraces : false;
 
       setPieces((prev) =>
         prev.map((p) => {
@@ -332,6 +378,10 @@ export default function App() {
         showBanner(
           `Lançado ${pourAmount} L (${newTotalPoured}/${reqL} L) — misture mais ${reqL - newTotalPoured} L na betoneira para completar!`,
         );
+      } else if (cat.isScreed) {
+        showBanner(
+          `Contrapiso preenchido (${reqL}/${reqL} L) — agora use "Sarrafear / Nivelar"!`,
+        );
       } else {
         showBanner(
           `Caixaria preenchida (${reqL}/${reqL} L · ${readyConcreteMPa} MPa) — cura iniciada`,
@@ -340,6 +390,167 @@ export default function App() {
     },
     [pieces, readyConcreteLiters, readyConcreteMPa, showBanner],
   );
+
+  const handleApplyChapisco = useCallback(
+    (id: string) => {
+      const target = pieces.find((p) => p.id === id);
+      if (!target || !PIECE_CATALOG[target.type].canCoat) return;
+      if (target.coating?.hasChapisco) {
+        showBanner('Chapisco já aplicado nesta superfície — aplique o Reboco em seguida!');
+        return;
+      }
+      if (target.coating?.hasReboco) {
+        showBanner('O reboco já foi aplicado sem chapisco; remova e refaça na ordem correta.');
+        return;
+      }
+      setPieces((prev) =>
+        prev.map((p) =>
+          p.id === id
+            ? {
+                ...p,
+                coating: {
+                  hasChapisco: true,
+                  hasReboco: false,
+                  rebocoDetached: false,
+                },
+              }
+            : p,
+        ),
+      );
+      showBanner('Etapa 1 concluída: Chapisco áspero aplicado! Agora você pode aplicar o Reboco.');
+    },
+    [pieces, showBanner],
+  );
+
+  const handleApplyReboco = useCallback(
+    (id: string) => {
+      const target = pieces.find((p) => p.id === id);
+      if (!target || !PIECE_CATALOG[target.type].canCoat) return;
+      if (target.coating?.hasReboco) {
+        showBanner(
+          target.coating.rebocoDetached
+            ? 'Atenção: este reboco foi aplicado sem chapisco e irá desplacar na física!'
+            : 'Reboco liso já finalizado nesta parede!',
+        );
+        return;
+      }
+      const primed = Boolean(target.coating?.hasChapisco);
+      setPieces((prev) =>
+        prev.map((p) =>
+          p.id === id
+            ? {
+                ...p,
+                coating: {
+                  hasChapisco: primed,
+                  hasReboco: true,
+                  rebocoDetached: !primed,
+                },
+              }
+            : p,
+        ),
+      );
+      if (!primed) {
+        showBanner(
+          'Atenção: Reboco aplicado SEM CHAPISCO! Fissuras visíveis — irá DESPLACAR na simulação física!',
+        );
+      } else {
+        showBanner('Etapa 2 concluída: Reboco liso aplicado sobre chapisco com aderência firme!');
+      }
+    },
+    [pieces, showBanner],
+  );
+
+  const handleLevelScreed = useCallback(
+    (id: string) => {
+      const target = pieces.find((p) => p.id === id);
+      if (!target || target.type !== 'floor_screed') return;
+      if (!target.concrete?.filled) {
+        showBanner('Contrapiso vazio — lance argamassa da betoneira antes de sarrafear!');
+        return;
+      }
+      if (target.screedLeveled) {
+        showBanner('Contrapiso já está sarrafeado e nivelado pelas mestras!');
+        return;
+      }
+      setPieces((prev) =>
+        prev.map((p) => (p.id === id ? { ...p, screedLeveled: true } : p)),
+      );
+      showBanner('Contrapiso sarrafeado e nivelado! Aguarde a cura para resistência total.');
+    },
+    [pieces, showBanner],
+  );
+
+  const handleUpdateScreedSize = useCallback((axisIndex: 0 | 1 | 2, value: number) => {
+    setScreedSize((prev) => {
+      const next = [...prev] as [number, number, number];
+      next[axisIndex] = Number(value.toFixed(2));
+      return next;
+    });
+  }, []);
+
+  const handleAutoFitScreed = useCallback(() => {
+    let targetW = screedSize[0];
+    let targetD = screedSize[2];
+
+    if (blueprint.screedZones.length > 0) {
+      const sz = blueprint.screedZones[0];
+      targetW = Math.abs(sz.x2 - sz.x1);
+      targetD = Math.abs(sz.z2 - sz.z1);
+    } else {
+      const perimeterPieces = pieces.filter(
+        (p) =>
+          p.type === 'foundation_beam' ||
+          p.type === 'formwork_foundation' ||
+          PIECE_CATALOG[p.type].isMasonry,
+      );
+      if (perimeterPieces.length >= 2) {
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minZ = Infinity;
+        let maxZ = -Infinity;
+        for (const p of perimeterPieces) {
+          minX = Math.min(minX, p.position[0]);
+          maxX = Math.max(maxX, p.position[0]);
+          minZ = Math.min(minZ, p.position[2]);
+          maxZ = Math.max(maxZ, p.position[2]);
+        }
+        targetW = Math.max(1.2, maxX - minX - 0.3);
+        targetD = Math.max(1.2, maxZ - minZ - 0.3);
+      }
+    }
+
+    const clampedW = Number(
+      Math.max(SCREED_LIMITS.min[0], Math.min(SCREED_LIMITS.max[0], targetW)).toFixed(2),
+    );
+    const clampedD = Number(
+      Math.max(SCREED_LIMITS.min[2], Math.min(SCREED_LIMITS.max[2], targetD)).toFixed(2),
+    );
+    setScreedSize([clampedW, screedSize[1], clampedD]);
+    setSelectedType('floor_screed');
+    setActiveTool('place');
+    showBanner(`Contrapiso ajustado para ${clampedW.toFixed(2)}×${clampedD.toFixed(2)} m conforme gabarito/ambiente`);
+  }, [blueprint.screedZones, pieces, screedSize, showBanner]);
+
+  const handleSaveBlueprint = useCallback(() => {
+    try {
+      localStorage.setItem(BLUEPRINT_STORAGE_KEY, JSON.stringify(blueprint));
+    } catch {
+      // Ignore storage quota errors
+    }
+    showBanner(`Planta baixa "${blueprint.name}" salva!`);
+  }, [blueprint, showBanner]);
+
+  const handleToggleGabarito = useCallback(() => {
+    setGabaritoVisible((prev) => {
+      const next = !prev;
+      showBanner(
+        next
+          ? 'Gabarito da Planta Baixa projetado no terreno 3D (estacas e linhas-guia)'
+          : 'Projeção do gabarito ocultada no canteiro 3D',
+      );
+      return next;
+    });
+  }, [showBanner]);
 
   const handleAdvanceCure = useCallback(() => {
     let anyUncured = false;
@@ -496,6 +707,7 @@ export default function App() {
       mixerSpentBrl: costBreakdown.concreteMixerBrl,
       mixerUsage,
       pricing,
+      blueprint,
       terrainHeights: terrain.heights,
       terrainPrepared: terrain.prepared,
       pieces,
@@ -507,11 +719,12 @@ export default function App() {
     a.download = `obra-archistruct-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    showBanner('Projeto, terreno e tabela de valores exportados em JSON');
+    showBanner('Projeto, planta baixa, terreno e tabela de valores exportados em JSON');
   }, [
     pricing,
     costBreakdown.concreteMixerBrl,
     mixerUsage,
+    blueprint,
     pieces,
     terrain.heights,
     terrain.prepared,
@@ -573,6 +786,15 @@ export default function App() {
               waterLiters: Number(parsed.mixerUsage.waterLiters) || 0,
             });
           }
+          if (
+            parsed.blueprint &&
+            Array.isArray(parsed.blueprint.pillars) &&
+            Array.isArray(parsed.blueprint.beams) &&
+            Array.isArray(parsed.blueprint.walls) &&
+            Array.isArray(parsed.blueprint.screedZones)
+          ) {
+            setBlueprint(parsed.blueprint);
+          }
           setMode('build');
           setWindLevel(0);
           setTerrain(nextTerrain);
@@ -622,6 +844,8 @@ export default function App() {
       <ConstructionViewport
         terrain={terrain}
         pieces={pieces}
+        blueprint={blueprint}
+        gabaritoVisible={gabaritoVisible}
         mode={mode}
         activeTool={activeTool}
         selectedType={selectedType}
@@ -631,6 +855,7 @@ export default function App() {
         windLevel={windLevel}
         isMixing={isMixing}
         formworkSizes={formworkSizes}
+        screedSize={screedSize}
         selectedFormworkId={selectedFormworkId}
         measurements={measurements}
         onTerrainChange={setTerrain}
@@ -640,6 +865,9 @@ export default function App() {
         onBraceFormwork={handleBraceFormwork}
         onPourConcrete={handlePourConcrete}
         onStripFormwork={handleStripFormwork}
+        onApplyChapisco={handleApplyChapisco}
+        onApplyReboco={handleApplyReboco}
+        onLevelScreed={handleLevelScreed}
         onAddMeasurement={handleAddMeasurement}
         onSelectFormwork={setSelectedFormworkId}
         onMetricsChange={setMetrics}
@@ -657,6 +885,8 @@ export default function App() {
         pricing={pricing}
         mixerUsage={mixerUsage}
         pieces={pieces}
+        blueprint={blueprint}
+        gabaritoVisible={gabaritoVisible}
         selectedType={selectedType}
         rotationQuarter={rotationQuarter}
         smartSnap={smartSnap}
@@ -670,6 +900,7 @@ export default function App() {
         readyConcreteLiters={readyConcreteLiters}
         readyConcreteMPa={readyConcreteMPa}
         formworkSizes={formworkSizes}
+        screedSize={screedSize}
         selectedFormworkId={selectedFormworkId}
         measurements={measurements}
         onToggleMode={handleToggleMode}
@@ -686,7 +917,12 @@ export default function App() {
         onMixConcreteBatch={handleMixConcreteBatch}
         onAdvanceCure={handleAdvanceCure}
         onUpdateFormworkSize={handleUpdateFormworkSize}
+        onUpdateScreedSize={handleUpdateScreedSize}
+        onAutoFitScreed={handleAutoFitScreed}
         onSelectFormwork={setSelectedFormworkId}
+        onChangeBlueprint={setBlueprint}
+        onToggleGabarito={handleToggleGabarito}
+        onSaveBlueprint={handleSaveBlueprint}
         onUpdatePricing={setPricing}
         onResetPricing={handleResetPricing}
         onRemoveMeasurement={handleRemoveMeasurement}

@@ -1,4 +1,5 @@
 import {
+  BlueprintPlan,
   ConcreteMixRecipe,
   ConstructionStage,
   CostBreakdown,
@@ -66,6 +67,7 @@ export const PIECE_CATALOG: Record<PieceType, PieceCatalogItem> = {
     massKg: 360,
     costBrl: 450,
     description: 'Pilar estrutural de concreto armado (0,25 × 2,40 × 0,25 m)',
+    canCoat: true,
   },
   concrete_lintel: {
     type: 'concrete_lintel',
@@ -76,6 +78,7 @@ export const PIECE_CATALOG: Record<PieceType, PieceCatalogItem> = {
     massKg: 145,
     costBrl: 190,
     description: 'Verga de concreto para vencer vãos de portas e janelas (1,50 m)',
+    canCoat: true,
   },
   brick_full: {
     type: 'brick_full',
@@ -87,6 +90,7 @@ export const PIECE_CATALOG: Record<PieceType, PieceCatalogItem> = {
     costBrl: 9,
     description: 'Bloco cerâmico inteiro com argamassa (0,38 × 0,20 × 0,16 m)',
     isMasonry: true,
+    canCoat: true,
   },
   brick_half: {
     type: 'brick_half',
@@ -98,6 +102,7 @@ export const PIECE_CATALOG: Record<PieceType, PieceCatalogItem> = {
     costBrl: 5,
     description: 'Meio bloco cerâmico para amarração em cantos e encontros (0,19 m)',
     isMasonry: true,
+    canCoat: true,
   },
   brick_course: {
     type: 'brick_course',
@@ -109,6 +114,7 @@ export const PIECE_CATALOG: Record<PieceType, PieceCatalogItem> = {
     costBrl: 38,
     description: 'Fiada de 4 tijolos com argamassa — desloque 0,19 m entre fiadas para amarração',
     isMasonry: true,
+    canCoat: true,
   },
   window_frame: {
     type: 'window_frame',
@@ -142,8 +148,9 @@ export const PIECE_CATALOG: Record<PieceType, PieceCatalogItem> = {
     dimensions: [0.32, 2.4, 0.32],
     massKg: 45,
     costBrl: 160,
-    description: 'Fôrma ajustável para pilar — trave as gravatas antes de lançar concreto líquido',
+    description: 'Fôrma ajustável para pilar — encaixa em sapatas e nós de vigas baldrame',
     isFormwork: true,
+    canCoat: true,
   },
   formwork_beam: {
     type: 'formwork_beam',
@@ -155,6 +162,7 @@ export const PIECE_CATALOG: Record<PieceType, PieceCatalogItem> = {
     costBrl: 110,
     description: 'Fôrma ajustável em U para viga/cinta — trave antes da concretagem',
     isFormwork: true,
+    canCoat: true,
   },
   formwork_slab: {
     type: 'formwork_slab',
@@ -166,6 +174,17 @@ export const PIECE_CATALOG: Record<PieceType, PieceCatalogItem> = {
     costBrl: 240,
     description: 'Assoalho e bordas escoradas para concretagem de laje moldada in loco',
     isFormwork: true,
+  },
+  floor_screed: {
+    type: 'floor_screed',
+    label: 'Contrapiso Nivelado',
+    shortLabel: 'Contrapiso',
+    stage: 'finish',
+    dimensions: [2.7, 0.06, 2.7],
+    massKg: 95,
+    costBrl: 115,
+    description: 'Placa de contrapiso interno — preencha com argamassa da betoneira e sarrafeie',
+    isScreed: true,
   },
   wood_post: {
     type: 'wood_post',
@@ -259,6 +278,13 @@ export const FORMWORK_LIMITS: Record<FormworkPieceType, FormworkDimensionLimits>
   },
 };
 
+export const SCREED_LIMITS: FormworkDimensionLimits = {
+  min: [1.0, 0.03, 1.0],
+  max: [6.0, 0.12, 6.0],
+  step: [0.1, 0.01, 0.1],
+  labels: ['Larg. (X)', 'Espess. (Y)', 'Comp. (Z)'],
+};
+
 export const DEFAULT_FORMWORK_SIZES: Record<FormworkPieceType, [number, number, number]> = {
   formwork_foundation: PIECE_CATALOG.formwork_foundation.dimensions,
   formwork_column: PIECE_CATALOG.formwork_column.dimensions,
@@ -266,12 +292,15 @@ export const DEFAULT_FORMWORK_SIZES: Record<FormworkPieceType, [number, number, 
   formwork_slab: PIECE_CATALOG.formwork_slab.dimensions,
 };
 
+export const DEFAULT_SCREED_SIZE: [number, number, number] = PIECE_CATALOG.floor_screed.dimensions;
+
 export const STAGE_ORDER: ConstructionStage[] = [
   'dig',
   'foundation',
   'brick',
   'concrete',
   'wood',
+  'finish',
 ];
 
 export const STAGE_LABELS: Record<ConstructionStage, { label: string; hint: string }> = {
@@ -295,6 +324,10 @@ export const STAGE_LABELS: Record<ConstructionStage, { label: string; hint: stri
     label: '5. Madeira & Telhado',
     hint: 'Posicione madeiras, pregue as junções com o Martelo e cubra com telhas cerâmicas',
   },
+  finish: {
+    label: '6. Chapisco, Reboco & Contrapiso',
+    hint: 'Aplique Chapisco primeiro, depois Reboco liso, e execute o Contrapiso nivelado nos ambientes',
+  },
 };
 
 export const STAGE_PIECES: Record<Exclude<ConstructionStage, 'dig'>, PieceType[]> = {
@@ -302,6 +335,7 @@ export const STAGE_PIECES: Record<Exclude<ConstructionStage, 'dig'>, PieceType[]
   brick: ['brick_full', 'brick_half', 'brick_course', 'window_frame'],
   concrete: ['formwork_foundation', 'formwork_column', 'formwork_beam', 'formwork_slab'],
   wood: ['wood_beam', 'wood_rafter', 'wood_lath', 'wood_post', 'roof_tiles'],
+  finish: ['floor_screed'],
 };
 
 export const WIND_LABELS: Record<number, { label: string; speedKmh: number; forceN: number }> = {
@@ -310,6 +344,43 @@ export const WIND_LABELS: Record<number, { label: string; speedKmh: number; forc
   2: { label: 'Ventania', speedKmh: 95, forceN: 1200 },
   3: { label: 'Vendaval', speedKmh: 150, forceN: 3200 },
 };
+
+export function createStarterBlueprint(): BlueprintPlan {
+  return {
+    name: 'Planta Base 3×3m + Varanda',
+    pillars: [
+      { id: 'bp_p1', x: -3.0, z: -1.5, size: 0.32 },
+      { id: 'bp_p2', x: 0.0, z: -1.5, size: 0.32 },
+      { id: 'bp_p3', x: -3.0, z: 1.5, size: 0.32 },
+      { id: 'bp_p4', x: 0.0, z: 1.5, size: 0.32 },
+      { id: 'bp_p5', x: 2.6, z: 1.5, size: 0.32 },
+    ],
+    beams: [
+      { id: 'bp_b1', x1: -3.0, z1: -1.5, x2: 0.0, z2: -1.5 },
+      { id: 'bp_b2', x1: -3.0, z1: 1.5, x2: 0.0, z2: 1.5 },
+      { id: 'bp_b3', x1: -3.0, z1: -1.5, x2: -3.0, z2: 1.5 },
+      { id: 'bp_b4', x1: 0.0, z1: -1.5, x2: 0.0, z2: 1.5 },
+    ],
+    walls: [
+      { id: 'bp_w1', x1: -3.0, z1: -1.5, x2: 0.0, z2: -1.5, kind: 'wall' },
+      { id: 'bp_w2', x1: -3.0, z1: -1.5, x2: -3.0, z2: 1.5, kind: 'wall' },
+      { id: 'bp_w3', x1: -3.0, z1: 1.5, x2: -1.5, z2: 1.5, kind: 'window' },
+      { id: 'bp_w4', x1: -1.5, z1: 1.5, x2: 0.0, z2: 1.5, kind: 'door' },
+      { id: 'bp_w5', x1: 0.0, z1: -1.5, x2: 0.0, z2: 1.5, kind: 'wall' },
+    ],
+    screedZones: [{ id: 'bp_s1', x1: -2.85, z1: -1.35, x2: -0.15, z2: 1.35 }],
+  };
+}
+
+export function createEmptyBlueprint(name = 'Nova Planta Baixa'): BlueprintPlan {
+  return {
+    name,
+    pillars: [],
+    beams: [],
+    walls: [],
+    screedZones: [],
+  };
+}
 
 export function getPieceBaseDimensions(
   piece: Pick<PlacedPiece, 'type' | 'customDimensions'>,
@@ -331,6 +402,9 @@ export function getFormworkConcreteLiters(
   dims?: [number, number, number],
 ): number {
   const [W, H, D] = dims ?? PIECE_CATALOG[type].dimensions;
+  if (type === 'floor_screed') {
+    return Math.max(30, Math.round(W * H * D * 1000));
+  }
   const innerW = Math.max(0.08, W - 0.055);
   const innerD = Math.max(0.08, D - 0.055);
   const innerH = type === 'formwork_beam' || type === 'formwork_slab' ? Math.max(0.06, H - 0.03) : H;
@@ -342,6 +416,7 @@ export function getRequiredBracesCount(
   dims?: [number, number, number],
 ): number {
   const [W, H, D] = dims ?? PIECE_CATALOG[type].dimensions;
+  if (type === 'floor_screed') return 0;
   if (type === 'formwork_slab') {
     const area = W * D;
     return Math.max(2, Math.min(6, Math.ceil(area / 1.4)));
@@ -349,7 +424,6 @@ export function getRequiredBracesCount(
   if (type === 'formwork_beam' || type === 'formwork_foundation') {
     return Math.max(1, Math.min(5, Math.ceil(Math.max(W, D) / 1.15)));
   }
-  // formwork_column
   return Math.max(1, Math.min(4, Math.ceil(H / 1.25)));
 }
 
@@ -367,6 +441,9 @@ export function createDefaultPricingConfig(): PricingConfig {
     formworkBoardPerM2: 68,
     formworkBraceBrl: 28,
     steelRebarPerKg: 9.5,
+    chapiscoPerM2: 18,
+    rebocoPerM2: 26,
+    screedPerM2: 34,
     cementBagBrl: 38,
     sandPartBrl: 14,
     gravelPartBrl: 18,
@@ -387,6 +464,28 @@ export function getFormworkBoardAreaM2(
     return Number((W * D + 2 * (W * H + D * H)).toFixed(2));
   }
   return Number((2 * (W * H + D * H)).toFixed(2));
+}
+
+export function getScreedAreaM2(dims?: [number, number, number]): number {
+  const [W, , D] = dims ?? PIECE_CATALOG.floor_screed.dimensions;
+  return Number((W * D).toFixed(2));
+}
+
+export function getScreedCostBrl(
+  dims?: [number, number, number],
+  pricing?: PricingConfig,
+): number {
+  const area = getScreedAreaM2(dims);
+  const rate = pricing?.screedPerM2 ?? 34;
+  return Math.round(area * rate);
+}
+
+export function getCoatedFaceAreaM2(piece: Pick<PlacedPiece, 'type' | 'customDimensions'>): number {
+  const [W, H, D] = getPieceBaseDimensions(piece);
+  if (piece.type === 'concrete_column' || piece.type === 'formwork_column') {
+    return Number((2 * (W + D) * H).toFixed(2));
+  }
+  return Number((2 * W * H).toFixed(2));
 }
 
 export function getPieceSteelKg(
@@ -447,6 +546,9 @@ export function getPieceCostBrl(
           ? getRequiredBracesCount(piece.type, piece.customDimensions)
           : 0;
     return getFormworkCostBrl(piece.type, piece.customDimensions, braceNum, pricing);
+  }
+  if (item.isScreed) {
+    return getScreedCostBrl(piece.customDimensions, pricing);
   }
   return pricing?.pieceUnitPrices[piece.type] ?? item.costBrl;
 }
@@ -556,6 +658,10 @@ export function computeCostBreakdown(
   let masonryBrl = 0;
   let formworkBrl = 0;
   let woodRoofBrl = 0;
+  let screedBrl = 0;
+  let screedAreaM2 = 0;
+  let chapiscoAreaM2 = 0;
+  let rebocoAreaM2 = 0;
   let steelKg = 0;
   let estimatedLaborHours = excavatedVolumeM3 * 0.45 + lastroCount * 0.04;
 
@@ -567,6 +673,11 @@ export function computeCostBreakdown(
     if (item.isFormwork) {
       formworkBrl += cost;
       estimatedLaborHours += 0.85 + (pc.concrete?.filled ? 0.45 : 0);
+    } else if (item.isScreed) {
+      screedBrl += cost;
+      const area = getScreedAreaM2(pc.customDimensions);
+      screedAreaM2 += area;
+      estimatedLaborHours += 0.4 + area * 0.14 + (pc.screedLeveled ? 0.35 : 0);
     } else if (item.stage === 'foundation') {
       foundationsBrl += cost;
       estimatedLaborHours += 0.9;
@@ -578,7 +689,22 @@ export function computeCostBreakdown(
       woodRoofBrl += cost;
       estimatedLaborHours += 0.5 + (pc.nailedToIds?.length ?? 0) * 0.08;
     }
+
+    if (pc.coating?.hasChapisco) {
+      const fArea = getCoatedFaceAreaM2(pc);
+      chapiscoAreaM2 += fArea;
+      estimatedLaborHours += fArea * 0.12;
+    }
+    if (pc.coating?.hasReboco) {
+      const fArea = getCoatedFaceAreaM2(pc);
+      rebocoAreaM2 += fArea;
+      estimatedLaborHours += fArea * 0.24;
+    }
   }
+
+  const coatingBrl = Math.round(
+    chapiscoAreaM2 * pricing.chapiscoPerM2 + rebocoAreaM2 * pricing.rebocoPerM2,
+  );
 
   const concreteMixerBrl = Math.round(
     mixerUsage.cementBags * pricing.cementBagBrl +
@@ -602,6 +728,8 @@ export function computeCostBreakdown(
     formworkBrl +
     concreteMixerBrl +
     woodRoofBrl +
+    coatingBrl +
+    screedBrl +
     steelBrl +
     laborBrl;
   const budgetBrl = pricing.budgetBrl;
@@ -616,6 +744,11 @@ export function computeCostBreakdown(
     formworkBrl,
     concreteMixerBrl,
     woodRoofBrl,
+    coatingBrl,
+    chapiscoAreaM2: Number(chapiscoAreaM2.toFixed(1)),
+    rebocoAreaM2: Number(rebocoAreaM2.toFixed(1)),
+    screedBrl,
+    screedAreaM2: Number(screedAreaM2.toFixed(1)),
     steelKg,
     steelBrl,
     laborHours,
